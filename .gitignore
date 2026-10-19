@@ -1,0 +1,14 @@
+gitignore
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# key
+.env
+
+# Mac
+.DS_Store
+
+# data
+data/
