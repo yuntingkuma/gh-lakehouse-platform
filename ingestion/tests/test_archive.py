@@ -158,7 +158,7 @@ def test_download_hour_file_already_exists(tmp_path, monkeypatch):
     assert returned_path.read_text(encoding="utf-8") == original_content
 
 
-# --- Test 6 (bonus): download_hour ---
+# --- Test 6: download_hour ---
 # (Download fails midway → must not leave any leftover files behind)
 class MockHalfBrokenResponse:
     """Fake `requests.Response` whose connection drops partway through the download."""
@@ -198,3 +198,53 @@ def test_download_hour_cleanup_on_failure(tmp_path, monkeypatch):
     # 4. The destination directory must be empty: no .part file and no final file
     remaining_files = list(tmp_path.iterdir())
     assert remaining_files == [], f"Error! Leftover files found: {remaining_files}"
+
+
+# --- Test 7: download_hour ---
+# (Download succeeds → final file exists with full content, no .part left behind)
+class MockSuccessResponse:
+    """Fake `requests.Response` that streams every chunk without errors."""
+
+    def __init__(self, chunks):
+        self.chunks = chunks
+
+    # Context-manager support, so it works with `with requests.get(...) as resp:`
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        pass
+
+    # Pretend the request succeeded (status code OK)
+    def raise_for_status(self):
+        pass
+
+    # Yield every chunk normally, no exception at the end
+    def iter_content(self, chunk_size=1024):
+        yield from self.chunks
+
+
+def test_download_hour_success(tmp_path, monkeypatch):
+    # 1. Prepare the timestamp
+    dt = datetime.datetime(2026, 10, 19, 5)
+
+    # 2. Keep the chunks in a list so we can compare against them later
+    chunks = [b"first chunk|", b"second chunk|", b"third chunk"]
+
+    # 3. Replace the real `requests.get` with one that returns the successful response
+    def mock_get(*args, **kwargs):
+        return MockSuccessResponse(chunks)
+
+    monkeypatch.setattr(requests, "get", mock_get)
+
+    # 4. Call download_hour
+    returned_path = download_hour(dt, dest_dir=tmp_path)
+
+    # Check A: the returned path really points to a file
+    assert returned_path.exists()
+
+    # Check B: the file content equals all chunks joined together
+    assert returned_path.read_bytes() == b"".join(chunks)
+
+    # Check C: no leftover .part file; the only file is the returned one
+    assert list(tmp_path.iterdir()) == [returned_path]
