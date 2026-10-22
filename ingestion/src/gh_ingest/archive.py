@@ -10,7 +10,8 @@ import requests
 
 def build_url(dt: datetime) -> str:
     # give a datetime and it will return the GH archive downloading url
-    # :02d means if it only have one digit, a zero will be automatically added to the front
+    # :02d means if it only have one digit,
+    # a zero will be automatically added to the front
     return f"https://data.gharchive.org/{dt.year}-{dt.month:02d}-{dt.day:02d}-{dt.hour}.json.gz"
 
 

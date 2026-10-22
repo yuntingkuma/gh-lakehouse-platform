@@ -8,7 +8,7 @@ import requests
 from gh_ingest.archive import build_url, download_hour, iter_events, parse_event
 
 
-# --- Test 1：build_url ---
+# --- Test 1: build_url ---
 @pytest.mark.parametrize(
     "dt, expected_url",
     [
@@ -33,12 +33,12 @@ from gh_ingest.archive import build_url, download_hour, iter_events, parse_event
     ],
 )
 def test_build_url(dt, expected_url):
-    # Call the function you wish to test
-    # assert that the result is exactly the same as the expected URL you have written out.
+    # assert that the result is exactly the same
+    # as the expected URL you have written out.
     assert build_url(dt) == expected_url
 
 
-# --- Test 2：iter_events ---
+# --- Test 2: iter_events ---
 def test_iter_events(tmp_path):
     # 1. Prepare the dummy data to be written (2 event dict)
     mock_events = [{"id": "1", "type": "PushEvent"}, {"id": "2", "type": "WatchEvent"}]
@@ -57,15 +57,18 @@ def test_iter_events(tmp_path):
     results = list(iter_events(fake_gz_path))
 
     # 5. Verify the results (adding [0] and [1] indices)
-    assert len(results) == 2  # Check if the number of entries is 2
+    # Check if the number of entries is 2
+    assert len(results) == 2
+    # The first entry must be correct.
     assert results[0] == {
         "id": "1",
         "type": "PushEvent",
-    }  # The first entry must be correct.
+    }
+    # The second entry must also be correct.
     assert results[1] == {
         "id": "2",
         "type": "WatchEvent",
-    }  # The second entry must also be correct.
+    }
 
 
 # --- Test 3: parse_event (normal case) ---
@@ -116,13 +119,15 @@ def test_parse_event_missing_field_raises_error():
 
 
 # --- Test 5: download_hour ---
-# (File already exists → Should return immediately; must not access the network under any circumstances)
+# (File already exists → Should return immediately;
+# must not access the network under any circumstances)
 def test_download_hour_file_already_exists(tmp_path, monkeypatch):
     # 1. Prepare the timestamp (e.g., 2026-10-19 05:00)
     dt = datetime.datetime(2026, 10, 19, 5)
 
     # 2. Create a dummy file within `tmp_path`
-    # Note: Based on the `build_url` rules, the filename for item #5 should be "2026-10-19-5.json.gz"
+    # Note: Based on the `build_url` rules,
+    # the filename for item #5 should be "2026-10-19-5.json.gz"
     existing_file_path = tmp_path / "2026-10-19-5.json.gz"
     original_content = "files already exists!"
     existing_file_path.write_text(original_content, encoding="utf-8")
@@ -131,19 +136,25 @@ def test_download_hour_file_already_exists(tmp_path, monkeypatch):
     # If download_hour call `requests.get`, crash the test immediately
     def mock_strict_get(*args, **kwargs):
         pytest.fail(
-            "Error! Test failed: The file already exists, yet the program still secretly calls `requests.get` and attempts to access the network!"
+            "Error! Test failed: The file already exists, \
+            yet the program still secretly calls \
+            `requests.get` and attempts to access the network!"
         )
 
-    # 4. Use `monkeypatch` to replace the real `requests.get` with our strict mock function
+    # 4. Use `monkeypatch` to replace the real `requests.get`
+    # with our strict mock function
     monkeypatch.setattr(requests, "get", mock_strict_get)
 
-    # 5. Call `download_hour`, passing `tmp_path` as the destination directory (`dest_dir`)
+    # 5. Call `download_hour`,
+    # passing `tmp_path` as the destination directory (`dest_dir`)
     returned_path = download_hour(dt, dest_dir=tmp_path)
 
-    # 6. Check A: Is the returned path correct? (It must be the path to the existing file.)
+    # 6. Check A: Is the returned path correct?
+    # (It must be the path to the existing file.)
     assert returned_path == existing_file_path
 
-    # 7. Check B: Has the file content remained completely untouched? (Confirm that it has not been overwritten or cleared.)
+    # 7. Check B: Has the file content remained completely untouched?
+    # (Confirm that it has not been overwritten or cleared.)
     assert returned_path.read_text(encoding="utf-8") == original_content
 
 
