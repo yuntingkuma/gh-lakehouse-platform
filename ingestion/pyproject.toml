@@ -34,5 +34,3 @@ select = [
     "RUF",  # Ruff-specific rules
     "FURB", # refurb
 ]
-
-ignore = []

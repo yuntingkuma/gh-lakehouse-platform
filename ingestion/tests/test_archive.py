@@ -136,9 +136,9 @@ def test_download_hour_file_already_exists(tmp_path, monkeypatch):
     # If download_hour call `requests.get`, crash the test immediately
     def mock_strict_get(*args, **kwargs):
         pytest.fail(
-            "Error! Test failed: The file already exists, \
-            yet the program still secretly calls \
-            `requests.get` and attempts to access the network!"
+            "Error! Test failed: The file already exists, "
+            "yet the program still secretly calls "
+            "`requests.get` and attempts to access the network!"
         )
 
     # 4. Use `monkeypatch` to replace the real `requests.get`

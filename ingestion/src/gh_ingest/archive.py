@@ -9,10 +9,9 @@ import requests
 
 
 def build_url(dt: datetime) -> str:
-    # give a datetime and it will return the GH archive downloading url
-    # :02d means if it only have one digit,
-    # a zero will be automatically added to the front
-    return f"https://data.gharchive.org/{dt.year}-{dt.month:02d}-{dt.day:02d}-{dt.hour}.json.gz"
+    # GH Archive's hour has NO leading zero (e.g. ...-2026-10-19-5.json.gz, not -05),
+    # so the hour must come from dt.hour instead of a %H format code
+    return f"https://data.gharchive.org/{dt:%Y-%m-%d}-{dt.hour}.json.gz"
 
 
 def iter_events(path: Path) -> Iterator[dict]:
