@@ -15,7 +15,12 @@ def main() -> None:
         "--date", required=True, type=date.fromisoformat, help="e.g. 2026-10-01"
     )
     parser.add_argument(
-        "--hour", required=True, type=int, choices=range(24), help="0-23"
+        "--hour",
+        required=True,
+        type=int,
+        choices=range(24),
+        metavar="HOUR",
+        help="0-23",
     )
     parser.add_argument(
         "--dest",
