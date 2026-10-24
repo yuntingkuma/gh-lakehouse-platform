@@ -17,13 +17,19 @@ def main() -> None:
     parser.add_argument(
         "--hour", required=True, type=int, choices=range(24), help="0-23"
     )
+    parser.add_argument(
+        "--dest",
+        type=Path,
+        default=Path("data"),
+        help="download directory (default: data)",
+    )
     args = parser.parse_args()
 
     # 2. combine date + hour into one datetime
     dt = datetime.combine(args.date, time(hour=args.hour))
 
     # 3. download (or reuse the existing file)
-    path = download_hour(dt, Path("data"))
+    path = download_hour(dt, args.dest)
 
     # 4. count each event type
     counts = Counter(parse_event(raw).type for raw in iter_events(path))
