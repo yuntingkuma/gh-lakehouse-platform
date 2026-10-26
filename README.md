@@ -1,13 +1,13 @@
 # gh-lakehouse-platform
 
-A data platform that ingests GitHub's public event stream from [GH Archive](https://www.gharchive.org/) (one JSON file per hour) and refines it into a bronze / silver / gold medallion lakehouse on Databricks, with the whole platform provisioned on AWS by Terraform. **Status:** Phase 0 complete — a tested, containerized Python ingestion package.
+A data platform that ingests GitHub's public event stream from [GH Archive](https://www.gharchive.org/) (one JSON file per hour) and refines it into a bronze / silver / gold medallion lakehouse on Databricks, with the whole platform provisioned on AWS by Terraform. **Status:** Phase 0 complete; Phase 1 (Databricks + Delta) in progress.
 
 ## Roadmap
 
 | Phase | Scope | Release | Status |
 |---|---|---|---|
 | 0 · Python foundation | uv · pytest · ruff · pre-commit · Docker | — | ✅ |
-| 1 · Databricks + Delta | Spark · Delta Lake · Auto Loader · bronze → silver | — | ⬜ |
+| 1 · Databricks + Delta | Spark · Delta Lake · Auto Loader · bronze → silver | — | 🚧 |
 | 2 · dbt + Airflow | dbt incremental models & snapshots · SCD Type 2 gold · Airflow · data tests | v0.1 | ⬜ |
 | 3 · CI/CD + Terraform | GitHub Actions · Asset Bundles · Terraform-managed Databricks objects | v0.2 | ⬜ |
 | 4 · AWS | S3 · IAM · hourly ingestion Lambda · Budgets · OIDC | — | ⬜ |
