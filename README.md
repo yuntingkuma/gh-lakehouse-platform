@@ -36,11 +36,11 @@ From the repo root:
 
 ```bash
 cd ingestion
-uv run gh-ingest --date 2026-10-01 --hour 5                    # saves to ./data
-uv run gh-ingest --date 2026-10-01 --hour 5 --dest /tmp/gharchive
+uv run gh-ingest --start 2026-10-01T05                                  # one hour, saves to ./data
+uv run gh-ingest --start 2026-10-19T22 --end 2026-10-20T01 --dest /tmp/gharchive   # 4 hours, end inclusive
 ```
 
-This downloads one hour of GH Archive and prints event counts by type. See [ingestion/README.md](ingestion/README.md) for package details.
+This downloads every hour from `--start` to `--end` (both included) and prints event counts by type across all of them. Hours that GH Archive doesn't have yet are skipped and listed at the end, and the command exits with code 1 so a scheduler notices. See [ingestion/README.md](ingestion/README.md) for package details.
 
 ## Project structure
 
@@ -53,29 +53,32 @@ gh-lakehouse-platform/
     ├── pyproject.toml        # dependencies, ruff config, CLI entry point
     ├── uv.lock               # pinned dependency versions
     ├── src/gh_ingest/
-    │   ├── __main__.py       # CLI: --date, --hour, --dest
+    │   ├── __main__.py       # CLI: --start, --end, --dest
     │   └── archive.py        # build URL, download, stream and parse events
     └── tests/
-        └── test_archive.py   # offline unit tests (network mocked)
+        ├── test_archive.py   # offline unit tests (network mocked)
+        └── test_cli.py       # CLI argument parsing and validation
 ```
 
 ## Design decisions
 
 - **Atomic downloads** — Each file is written to a `.part` temp file and renamed to its final name only after the download completes. An interrupted run never leaves a truncated file behind, and the temp file is removed on failure.
 - **Idempotent re-runs** — If the target file already exists, `download_hour` returns without touching the network. Because of the atomic rename, an existing file is always complete, so a scheduler can safely retry or backfill the same hour.
+- **Skip 404s, fail on everything else** — When downloading a range, a 404 is skipped and reported instead of failing the whole run, because it means the hour isn't published yet (the last hours of a range often aren't). A 500 or a network error is raised: it's usually temporary, so skipping it could silently drop an hour that does exist. If any hour is missing, the CLI still exits with code 1 so a scheduler sees the gap. Retrying is cheap: files already downloaded are skipped, so only the missing hours are fetched again.
 - **Streaming parse** — `iter_events` is a generator that decompresses and parses one line at a time, so memory stays flat whether it reads one hour (~80k events, ~19 MB) or a full year.
-- **Offline, deterministic tests** — `requests.get` is replaced with `monkeypatch`, so the suite never hits the network: it runs in under a second, can't fail because of a GH Archive outage, and is ready for CI. Tests cover the success, already-exists and mid-download-failure paths.
+- **Offline, deterministic tests** — `requests.get` is replaced with `monkeypatch`, so the suite never hits the network: it runs in under a second, can't fail because of a GH Archive outage, and is ready for CI. Tests cover the success, already-exists and mid-download-failure paths, a 404 being skipped while a 500 is raised, and the CLI's input validation and exit codes.
 - **Reproducible builds** — Dependencies are pinned in `uv.lock` and installed with `--locked`. The uv version (0.13.1) and the pre-commit hook revisions are pinned too, so a build today and three months from now, on a laptop or in CI, gets the same environment.
 - **Trust the data, not the docs** — Real files showed that the hour in the URL is not zero-padded (`2026-10-19-5.json.gz`) and that the event `id` is a string, not an integer. The URL builder and the `Event` dataclass follow the actual data.
 
 ## Progress / TODO
 
-### Done (Week 1)
+### Done
 
 - `gh_ingest` Python package managed with uv
-- CLI that downloads one hour of GH Archive and counts events by type (`--date`, `--hour`, `--dest`)
+- CLI that downloads a range of hours and counts events by type (`--start`, `--end` inclusive, `--dest`)
 - Atomic, idempotent downloads with cleanup on failure
-- 9 offline unit tests with pytest
+- Skip missing hours (404), report them, and exit non-zero
+- 32 offline unit tests with pytest
 - ruff lint and format enforced through pre-commit
 - Dockerized test and lint through `make`
 
@@ -83,6 +86,4 @@ gh-lakehouse-platform/
 
 - [ ] Retry with backoff on network errors and 5xx responses
 - [ ] Validate downloaded files (e.g. gzip integrity) before treating them as complete
-- [ ] Handle missing hours (404) in the archive
-- [ ] Download a range of hours for backfills
 - [ ] CI pipeline (Phase 3)

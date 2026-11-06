@@ -1,26 +1,29 @@
 import argparse
+import sys
 from collections import Counter
-from datetime import date, datetime, time
+from datetime import datetime
 from pathlib import Path
 
-from gh_ingest.archive import download_hour, iter_events, parse_event
+from gh_ingest.archive import download_range, iter_events, iter_hours, parse_event
 
 
-def main() -> None:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    # argv=None makes argparse read sys.argv; tests pass a list instead
     # 1. define the CLI options
     parser = argparse.ArgumentParser(
-        description="Download one hour of GH Archive and count events by type"
+        description="Download a range of GH Archive hours and count events by type"
     )
     parser.add_argument(
-        "--date", required=True, type=date.fromisoformat, help="e.g. 2026-10-01"
-    )
-    parser.add_argument(
-        "--hour",
+        "--start",
         required=True,
-        type=int,
-        choices=range(24),
-        metavar="HOUR",
-        help="0-23",
+        type=datetime.fromisoformat,
+        help="first hour in UTC, e.g. 2026-10-19T05",
+    )
+    parser.add_argument(
+        "--end",
+        type=datetime.fromisoformat,
+        default=None,
+        help="last hour in UTC, inclusive (default: same as --start)",
     )
     parser.add_argument(
         "--dest",
@@ -28,20 +31,43 @@ def main() -> None:
         default=Path("data"),
         help="download directory (default: data)",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    # 2. combine date + hour into one datetime
-    dt = datetime.combine(args.date, time(hour=args.hour))
+    # 2. no --end means a single hour
+    if args.end is None:
+        args.end = args.start
 
-    # 3. download (or reuse the existing file)
-    path = download_hour(dt, args.dest)
+    # 3. reuse iter_hours' checks (start after end, not on the hour). It validates
+    # when called, so nothing is iterated here. parser.error prints the usage and
+    # exits with code 2, like any other argparse error, instead of a traceback.
+    try:
+        iter_hours(args.start, args.end)
+    except ValueError as e:
+        parser.error(str(e))
 
-    # 4. count each event type
-    counts = Counter(parse_event(raw).type for raw in iter_events(path))
+    return args
 
-    # 5. print from most to least
+
+def main() -> None:
+    args = parse_args()
+
+    # 1. download every hour in the range (or reuse existing files)
+    result = download_range(args.start, args.end, args.dest)
+
+    # 2. count each event type across all downloaded files
+    counts = Counter()
+    for path in result.downloaded:
+        counts.update(parse_event(raw).type for raw in iter_events(path))
+
+    # 3. print from most to least
     for event_type, n in counts.most_common():
         print(f"{event_type:<30} {n:>8,}")
+
+    # 4. report missing hours and exit non-zero so a scheduler notices
+    if result.missing:
+        hours = ", ".join(f"{dt:%Y-%m-%dT%H}" for dt in result.missing)
+        print(f"Missing {len(result.missing)} hour(s) (404): {hours}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

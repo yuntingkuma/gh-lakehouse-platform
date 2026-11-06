@@ -2,7 +2,7 @@ import gzip
 import json
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import requests
@@ -12,6 +12,36 @@ def build_url(dt: datetime) -> str:
     # GH Archive's hour has NO leading zero (e.g. ...-2026-10-19-5.json.gz, not -05),
     # so the hour must come from dt.hour instead of a %H format code
     return f"https://data.gharchive.org/{dt:%Y-%m-%d}-{dt.hour}.json.gz"
+
+
+def iter_hours(start: datetime, end: datetime) -> Iterator[datetime]:
+    """Yield every hour from start to end, both included.
+
+    start and end are naive datetimes on the hour, interpreted as UTC
+    (GH Archive's timezone). Input is checked when this is called, not when
+    the result is iterated: ValueError if either one has a timezone, has
+    minutes, seconds or microseconds, or if start is after end.
+    """
+    # checked first: build_url only reads dt.hour, so 05:00+09:00 would quietly
+    # fetch 05 UTC (really 20:00 UTC the day before), and comparing an aware
+    # datetime with a naive one raises TypeError instead of a clear message
+    for name, dt in (("start", start), ("end", end)):
+        if dt.tzinfo is not None:
+            raise ValueError(f"{name} ({dt}) must not have a timezone; give UTC")
+    if start > end:
+        raise ValueError(f"start ({start}) is after end ({end})")
+    for name, dt in (("start", start), ("end", end)):
+        if (dt.minute, dt.second, dt.microsecond) != (0, 0, 0):
+            raise ValueError(f"{name} ({dt}) must be on the hour")
+    return _iter_hours(start, end)
+
+
+def _iter_hours(start: datetime, end: datetime) -> Iterator[datetime]:
+    # the actual generator; kept separate so iter_hours can validate eagerly
+    current = start
+    while current <= end:
+        yield current
+        current += timedelta(hours=1)
 
 
 def iter_events(path: Path) -> Iterator[dict]:
@@ -76,3 +106,30 @@ def download_hour(dt: datetime, dest_dir: Path) -> Path:
     tmp_path.replace(file_path)
 
     return file_path
+
+
+@dataclass(frozen=True)
+class RangeResult:
+    downloaded: list[Path]
+    missing: list[datetime]
+
+
+def download_range(start: datetime, end: datetime, dest_dir: Path) -> RangeResult:
+    """Download every hour from start to end (both included) into dest_dir.
+
+    Returns the downloaded file paths and the hours that returned 404. A 404
+    usually means the hour isn't published yet, so it is skipped instead of
+    failing the whole range. Any other HTTP or network error is raised.
+    """
+    downloaded = []
+    missing = []
+    for dt in iter_hours(start, end):
+        try:
+            downloaded.append(download_hour(dt, dest_dir))
+        except requests.HTTPError as e:
+            # only "not found" is expected; anything else should fail loudly
+            if e.response is not None and e.response.status_code == 404:
+                missing.append(dt)
+            else:
+                raise
+    return RangeResult(downloaded=downloaded, missing=missing)
