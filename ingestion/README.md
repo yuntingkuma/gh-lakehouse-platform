@@ -11,7 +11,7 @@ uv sync
 ## Run
 
 ```bash
-uv run gh-ingest --date 2026-10-01 --hour 5 [--dest DIR]
+uv run gh-ingest --start 2026-10-01T05 [--end 2026-10-01T08] [--dest DIR]
 ```
 
 ## Test
