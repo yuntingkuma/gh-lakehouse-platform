@@ -5,7 +5,14 @@ import json
 import pytest
 import requests
 
-from gh_ingest.archive import build_url, download_hour, iter_events, parse_event
+from gh_ingest.archive import (
+    build_url,
+    download_hour,
+    download_range,
+    iter_events,
+    iter_hours,
+    parse_event,
+)
 
 
 # --- Test 1: build_url ---
@@ -248,3 +255,162 @@ def test_download_hour_success(tmp_path, monkeypatch):
 
     # Check C: no leftover .part file; the only file is the returned one
     assert list(tmp_path.iterdir()) == [returned_path]
+
+
+# --- Test 8: iter_hours ---
+# (end is inclusive; crossing midnight / month / year / leap day is handled by datetime)
+@pytest.mark.parametrize(
+    "start, end, expected",
+    [
+        pytest.param(
+            datetime.datetime(2026, 10, 19, 5),
+            datetime.datetime(2026, 10, 19, 5),
+            [datetime.datetime(2026, 10, 19, 5)],
+            id="single-hour",
+        ),
+        pytest.param(
+            datetime.datetime(2026, 10, 19, 22),
+            datetime.datetime(2026, 10, 20, 1),
+            [
+                datetime.datetime(2026, 10, 19, 22),
+                datetime.datetime(2026, 10, 19, 23),
+                datetime.datetime(2026, 10, 20, 0),
+                datetime.datetime(2026, 10, 20, 1),
+            ],
+            id="crosses-midnight",
+        ),
+        pytest.param(
+            datetime.datetime(2026, 10, 31, 23),
+            datetime.datetime(2026, 11, 1, 1),
+            [
+                datetime.datetime(2026, 10, 31, 23),
+                datetime.datetime(2026, 11, 1, 0),
+                datetime.datetime(2026, 11, 1, 1),
+            ],
+            id="crosses-month",
+        ),
+        pytest.param(
+            datetime.datetime(2026, 12, 31, 23),
+            datetime.datetime(2027, 1, 1, 0),
+            [datetime.datetime(2026, 12, 31, 23), datetime.datetime(2027, 1, 1, 0)],
+            id="crosses-year",
+        ),
+        pytest.param(
+            datetime.datetime(2028, 2, 28, 23),
+            datetime.datetime(2028, 2, 29, 0),
+            [datetime.datetime(2028, 2, 28, 23), datetime.datetime(2028, 2, 29, 0)],
+            id="leap-day",
+        ),
+        pytest.param(
+            datetime.datetime(2027, 2, 28, 23),
+            datetime.datetime(2027, 3, 1, 0),
+            [datetime.datetime(2027, 2, 28, 23), datetime.datetime(2027, 3, 1, 0)],
+            id="non-leap-year",
+        ),
+    ],
+)
+def test_iter_hours(start, end, expected):
+    assert list(iter_hours(start, end)) == expected
+
+
+# --- Test 9: iter_hours (bad input; raised when called, not when iterated) ---
+def test_iter_hours_start_after_end_raises():
+    with pytest.raises(ValueError):
+        iter_hours(
+            datetime.datetime(2026, 10, 19, 6), datetime.datetime(2026, 10, 19, 5)
+        )
+
+
+def test_iter_hours_not_on_the_hour_raises():
+    with pytest.raises(ValueError):
+        iter_hours(
+            datetime.datetime(2026, 10, 19, 5, 30), datetime.datetime(2026, 10, 19, 6)
+        )
+
+
+TOKYO = datetime.timezone(datetime.timedelta(hours=9))
+
+
+@pytest.mark.parametrize(
+    "start, end",
+    [
+        # 05:00 in Tokyo is 20:00 UTC the day before; must not be read as 05 UTC
+        pytest.param(
+            datetime.datetime(2026, 10, 1, 5, tzinfo=TOKYO),
+            datetime.datetime(2026, 10, 1, 5, tzinfo=TOKYO),
+            id="both-with-timezone",
+        ),
+        # mixing aware and naive must give a ValueError, not a TypeError
+        pytest.param(
+            datetime.datetime(2026, 10, 1, 5, tzinfo=datetime.UTC),
+            datetime.datetime(2026, 10, 1, 6),
+            id="only-start-with-timezone",
+        ),
+    ],
+)
+def test_iter_hours_with_timezone_raises(start, end):
+    with pytest.raises(ValueError):
+        iter_hours(start, end)
+
+
+# --- Test 10: download_range ---
+# (A 404 hour is skipped and reported; any other HTTP error is raised)
+class MockErrorResponse:
+    """Fake `requests.Response` for a request that failed with an HTTP status code."""
+
+    def __init__(self, status_code):
+        self.status_code = status_code
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        pass
+
+    # Like the real one: raise HTTPError with this response attached
+    def raise_for_status(self):
+        raise requests.HTTPError(f"{self.status_code} error", response=self)
+
+
+def test_download_range_skips_missing_hour(tmp_path, monkeypatch):
+    # 1. Three hours; the middle one doesn't exist on GH Archive yet
+    start = datetime.datetime(2026, 10, 19, 22)
+    missing_hour = datetime.datetime(2026, 10, 19, 23)
+    end = datetime.datetime(2026, 10, 20, 0)
+
+    # 2. 404 for the missing hour's URL, success for every other URL
+    def mock_get(url, *args, **kwargs):
+        if url == build_url(missing_hour):
+            return MockErrorResponse(404)
+        return MockSuccessResponse([b"data"])
+
+    monkeypatch.setattr(requests, "get", mock_get)
+
+    result = download_range(start, end, dest_dir=tmp_path)
+
+    # Check A: exactly the 404 hour is reported as missing
+    assert result.missing == [missing_hour]
+
+    # Check B: the other two hours were downloaded and really exist
+    assert [p.name for p in result.downloaded] == [
+        "2026-10-19-22.json.gz",
+        "2026-10-20-0.json.gz",
+    ]
+    assert all(p.exists() for p in result.downloaded)
+
+    # Check C: nothing else in the folder (no .part left by the 404)
+    assert sorted(tmp_path.iterdir()) == sorted(result.downloaded)
+
+
+def test_download_range_raises_on_server_error(tmp_path, monkeypatch):
+    def mock_get(url, *args, **kwargs):
+        return MockErrorResponse(500)
+
+    monkeypatch.setattr(requests, "get", mock_get)
+
+    with pytest.raises(requests.HTTPError):
+        download_range(
+            datetime.datetime(2026, 10, 19, 5),
+            datetime.datetime(2026, 10, 19, 5),
+            dest_dir=tmp_path,
+        )
