@@ -20,6 +20,7 @@ A data platform that ingests GitHub's public event stream from [GH Archive](http
 
 - [Docker](https://www.docker.com/) and `make` — to run tests and lint (`make test`, `make lint`). `make` ships with macOS (Xcode Command Line Tools) and most Linux distributions.
 - [uv](https://docs.astral.sh/uv/) — to run the CLI locally. No separate Python install is needed: uv provisions the version pinned in `ingestion/.python-version` (3.13).
+- [Databricks CLI](https://docs.databricks.com/aws/en/dev-tools/cli/), logged in with `databricks auth login` — only for `make upload`.
 
 ### Run tests
 
@@ -42,22 +43,42 @@ uv run gh-ingest --start 2026-10-19T22 --end 2026-10-20T01 --dest /tmp/gharchive
 
 This downloads every hour from `--start` to `--end` (both included) and prints event counts by type across all of them. Hours that GH Archive doesn't have yet are skipped and listed at the end, and the command exits with code 1 so a scheduler notices. See [ingestion/README.md](ingestion/README.md) for package details.
 
+### Upload to Databricks
+
+From the repo root:
+
+```bash
+make upload START=2026-10-19T00 END=2026-10-19T23   # END is optional; without it, one hour
+```
+
+This downloads the hours with `gh-ingest` into `ingestion/data/` (files already there are reused), then uploads every `.json.gz` in that folder to the raw volume, `/Volumes/workspace/bronze/gharchive_raw/`. Files already in the volume are skipped, so re-running is safe. If an hour is missing, the files that did download are still uploaded and the target fails at the end.
+
+- The CLI uses your default Databricks profile. To use another one: `export DATABRICKS_CONFIG_PROFILE=<profile>` before running `make upload`.
+- If your catalog, schema or volume is named differently: `make upload VOLUME=dbfs:/Volumes/<catalog>/<schema>/<volume> START=...`.
+
 ## Project structure
 
 ```text
 gh-lakehouse-platform/
-├── Makefile                  # make test / make lint (runs in Docker)
-├── .pre-commit-config.yaml   # ruff + whitespace hooks on every commit
-└── ingestion/                # GH Archive ingestion package (gh_ingest)
+├── Makefile                      # make test / make lint (Docker), make upload (to the volume)
+├── .pre-commit-config.yaml       # ruff + whitespace hooks on every commit
+├── databricks/                   # notebooks, synced to Databricks through a Git folder
+│   ├── 01_bronze_autoloader.py   # Auto Loader: raw volume → workspace.bronze.events
+│   └── ruff.toml                 # ingestion's ruff rules + Databricks built-in names
+├── docs/
+│   ├── adr/                      # architecture decision records
+│   │   └── 0001-bronze-payload.md
+│   └── bq-hive-to-databricks.md  # BigQuery / Hive → Databricks mapping
+└── ingestion/                    # GH Archive ingestion package (gh_ingest)
     ├── Dockerfile
-    ├── pyproject.toml        # dependencies, ruff config, CLI entry point
-    ├── uv.lock               # pinned dependency versions
+    ├── pyproject.toml            # dependencies, ruff config, CLI entry point
+    ├── uv.lock                   # pinned dependency versions
     ├── src/gh_ingest/
-    │   ├── __main__.py       # CLI: --start, --end, --dest
-    │   └── archive.py        # build URL, download, stream and parse events
+    │   ├── __main__.py           # CLI: --start, --end, --dest
+    │   └── archive.py            # build URL, download, stream and parse events
     └── tests/
-        ├── test_archive.py   # offline unit tests (network mocked)
-        └── test_cli.py       # CLI argument parsing and validation
+        ├── test_archive.py       # offline unit tests (network mocked)
+        └── test_cli.py           # CLI argument parsing and validation
 ```
 
 ## Design decisions
@@ -69,6 +90,7 @@ gh-lakehouse-platform/
 - **Offline, deterministic tests** — `requests.get` is replaced with `monkeypatch`, so the suite never hits the network: it runs in under a second, can't fail because of a GH Archive outage, and is ready for CI. Tests cover the success, already-exists and mid-download-failure paths, a 404 being skipped while a 500 is raised, and the CLI's input validation and exit codes.
 - **Reproducible builds** — Dependencies are pinned in `uv.lock` and installed with `--locked`. The uv version (0.13.1) and the pre-commit hook revisions are pinned too, so a build today and three months from now, on a laptop or in CI, gets the same environment.
 - **Trust the data, not the docs** — Real files showed that the hour in the URL is not zero-padded (`2026-10-19-5.json.gz`) and that the event `id` is a string, not an integer. The URL builder and the `Event` dataclass follow the actual data.
+- **`payload` as VARIANT in bronze** — Each event type has its own `payload` shape, and GitHub adds fields without notice. Stored as VARIANT, a new payload field never stops the bronze stream and is never dropped, and reads don't re-parse JSON text. The three options (struct, STRING, VARIANT) were tested before deciding; see [ADR 0001](docs/adr/0001-bronze-payload.md).
 
 ## Progress / TODO
 
@@ -81,6 +103,8 @@ gh-lakehouse-platform/
 - 32 offline unit tests with pytest
 - ruff lint and format enforced through pre-commit
 - Dockerized test and lint through `make`
+- `make upload` to download a range of hours and send them to the raw volume
+- Bronze Auto Loader: incremental, re-runs don't duplicate (396,863 rows from 8 hours, reconciled per file against the raw files). The raw files themselves contain 9 byte-identical duplicate events, kept as delivered; deduplication happens in silver.
 
 ### TODO
 
