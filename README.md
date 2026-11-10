@@ -103,6 +103,8 @@ gh-lakehouse-platform/
 - 32 offline unit tests with pytest
 - ruff lint and format enforced through pre-commit
 - Dockerized test and lint through `make`
+- `make upload` to download a range of hours and send them to the raw volume
+- Bronze Auto Loader: incremental, re-runs don't duplicate (396,863 rows from 8 hours, reconciled per file against the raw files). The raw files themselves contain 9 byte-identical duplicate events, kept as delivered; deduplication happens in silver.
 
 ### TODO
 
