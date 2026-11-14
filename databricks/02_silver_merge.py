@@ -49,7 +49,7 @@ def upsert_to_silver(batch_df, batch_id):
     Safe to run more than once for the same batch: the MERGE only inserts
     event_ids that silver doesn't have yet.
     """
-    # Empty batches happen, e.g. when bronze gets an OPTIMIZE with nothing to compact
+    # Skip empty micro-batches so the MERGE doesn't commit an empty version
     if batch_df.isEmpty():
         return
 
@@ -62,7 +62,9 @@ def upsert_to_silver(batch_df, batch_id):
     #    session time zone, give a different date for the same event in a non-UTC
     #    session, and break the event_date condition in the MERGE below.
     # 2. Duplicates inside the batch (the raw files hold some byte-identical events);
-    #    duplicates across batches are handled by the MERGE.
+    #    duplicates across batches are handled by the MERGE. Copies from the same file
+    #    share one _ingest_loaded_at, so the ORDER BY is a tie today; that's fine
+    #    while the copies are byte-identical, and picks the latest load otherwise.
     session.sql("""
         SELECT
             id                                  AS event_id,
@@ -81,8 +83,8 @@ def upsert_to_silver(batch_df, batch_id):
     """).createOrReplaceTempView("updates")
 
     # 3. Insert-only: events never change, so an existing event_id is left alone.
-    #    The event_date condition lets the MERGE read only the dates in this batch;
-    #    it's safe because an event's date comes from its own created_at.
+    #    The event_date condition lets the MERGE skip dates not in this batch
+    #    (ADR 0002); it's safe because an event's date comes from its own created_at.
     session.sql(f"""
         MERGE INTO {TARGET} AS t
         USING updates AS s
