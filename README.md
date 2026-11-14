@@ -1,13 +1,13 @@
 # gh-lakehouse-platform
 
-A data platform that ingests GitHub's public event stream from [GH Archive](https://www.gharchive.org/) (one JSON file per hour) and refines it into a bronze / silver / gold medallion lakehouse on Databricks, with the whole platform provisioned on AWS by Terraform. **Status:** Phase 0 complete; Phase 1 (Databricks + Delta) in progress.
+A data platform that ingests GitHub's public event stream from [GH Archive](https://www.gharchive.org/) (one JSON file per hour) and refines it into a bronze / silver / gold medallion lakehouse on Databricks, with the whole platform provisioned on AWS by Terraform. **Status:** Phases 0 and 1 complete: raw files land in a volume, Auto Loader loads them into bronze, and an idempotent streaming MERGE builds silver.
 
 ## Roadmap
 
 | Phase | Scope | Release | Status |
 |---|---|---|---|
 | 0 · Python foundation | uv · pytest · ruff · pre-commit · Docker | — | ✅ |
-| 1 · Databricks + Delta | Spark · Delta Lake · Auto Loader · bronze → silver | — | 🚧 |
+| 1 · Databricks + Delta | Spark · Delta Lake · Auto Loader · bronze → silver | — | ✅ |
 | 2 · dbt + Airflow | dbt incremental models & snapshots · SCD Type 2 gold · Airflow · data tests | v0.1 | ⬜ |
 | 3 · CI/CD + Terraform | GitHub Actions · Asset Bundles · Terraform-managed Databricks objects | v0.2 | ⬜ |
 | 4 · AWS | S3 · IAM · hourly ingestion Lambda · Budgets · OIDC | — | ⬜ |
@@ -64,10 +64,12 @@ gh-lakehouse-platform/
 ├── .pre-commit-config.yaml       # ruff + whitespace hooks on every commit
 ├── databricks/                   # notebooks, synced to Databricks through a Git folder
 │   ├── 01_bronze_autoloader.py   # Auto Loader: raw volume → workspace.bronze.events
+│   ├── 02_silver_merge.py        # streaming dedup + insert-only MERGE → workspace.silver.events
 │   └── ruff.toml                 # ingestion's ruff rules + Databricks built-in names
 ├── docs/
 │   ├── adr/                      # architecture decision records
-│   │   └── 0001-bronze-payload.md
+│   │   ├── 0001-bronze-payload.md
+│   │   └── 0002-silver-clustering.md
 │   └── bq-hive-to-databricks.md  # BigQuery / Hive → Databricks mapping
 └── ingestion/                    # GH Archive ingestion package (gh_ingest)
     ├── Dockerfile
@@ -91,6 +93,8 @@ gh-lakehouse-platform/
 - **Reproducible builds** — Dependencies are pinned in `uv.lock` and installed with `--locked`. The uv version (0.13.1) and the pre-commit hook revisions are pinned too, so a build today and three months from now, on a laptop or in CI, gets the same environment.
 - **Trust the data, not the docs** — Real files showed that the hour in the URL is not zero-padded (`2026-10-19-5.json.gz`) and that the event `id` is a string, not an integer. The URL builder and the `Event` dataclass follow the actual data.
 - **`payload` as VARIANT in bronze** — Each event type has its own `payload` shape, and GitHub adds fields without notice. Stored as VARIANT, a new payload field never stops the bronze stream and is never dropped, and reads don't re-parse JSON text. The three options (struct, STRING, VARIANT) were tested before deciding; see [ADR 0001](docs/adr/0001-bronze-payload.md).
+- **Idempotent silver: dedup per batch + insert-only MERGE** — Silver streams new bronze versions and, in `foreachBatch`, keeps one row per id with `QUALIFY ROW_NUMBER()` (the raw files contain byte-identical duplicates), then runs a `MERGE` with only `WHEN NOT MATCHED THEN INSERT`. Events never change, so an existing id is left alone, and a replayed batch inserts nothing. Tested by deleting silver's checkpoint: the stream re-read all of bronze (543,589 deduplicated rows), and the MERGE inserted 0 and updated 0. With append, silver would have doubled; with `WHEN MATCHED THEN UPDATE`, every row would have been rewritten.
+- **Dates from the UTC string, clustered by date** — `event_date` is `to_date(substr(created_at, 1, 10))`, not `date(created_at)`, which follows the session time zone (`2026-10-01T20:00:00Z` is the 2nd in Tokyo). Silver is clustered by `event_date`, and the MERGE matches on `event_id` and `event_date`, so a time-zone-dependent date would make the same event miss and insert a duplicate. See [ADR 0002](docs/adr/0002-silver-clustering.md).
 
 ## Progress / TODO
 
@@ -105,9 +109,25 @@ gh-lakehouse-platform/
 - Dockerized test and lint through `make`
 - `make upload` to download a range of hours and send them to the raw volume
 - Bronze Auto Loader: incremental, re-runs don't duplicate (396,863 rows from 8 hours, reconciled per file against the raw files). The raw files themselves contain 9 byte-identical duplicate events, kept as delivered; deduplication happens in silver.
+- Silver streaming MERGE: 543,589 rows from 11 hours, one per event id (bronze has 543,598). Passed four idempotency checks: re-run with no new files, 3 new hours (only the new bronze version read), a raw file overwritten under the same name (not re-read), and silver's checkpoint deleted (full re-read, 0 inserted).
+
+### Phase 1 lessons
+
+- **Test the defaults instead of guessing them.** The docs say Auto Loader infers JSON as strings "including nested fields"; in practice that means objects like `actor` and `payload` are stored as raw JSON text, and structs only appear with `cloudFiles.inferColumnTypes`.
+- **Schema evolution has two halves.** Auto Loader evolves its own schema, but the Delta table rejects the new column (`DELTA_METADATA_MISMATCH`) unless the writer sets `mergeSchema`. When a stream stops for a new column inside a job, the job task fails, so jobs need automatic retries.
+- **Count records, not newlines.** One raw file has no trailing newline, so `wc -l` was 1 short of the real count during reconciliation.
+- **The raw data has duplicates.** 9 byte-identical events across the first 8 hours; an insert-only MERGE alone would have inserted both copies of a new id.
+- **Time zones leak into dates.** `date()` of a UTC timestamp depends on the session time zone; derive dates from the UTC string.
+- **Small data hides clustering.** At ~109 MB, every silver file covers every date, filters prune 0 files, and `OPTIMIZE ... FULL` changes nothing. Pruning has to be judged on realistic volumes.
+- **Not every table version is yours.** Predictive optimization runs `OPTIMIZE` on its own; check `userName` in `DESCRIBE HISTORY`.
 
 ### TODO
 
 - [ ] Retry with backoff on network errors and 5xx responses
 - [ ] Validate downloaded files (e.g. gzip integrity) before treating them as complete
+- [ ] Scheduled bronze and silver jobs with automatic retries (a new upstream column stops each stream once)
+- [ ] `make upload`: upload only the requested range instead of every file in `ingestion/data/`
+- [ ] Re-check silver's clustering and file pruning once it holds full days of data; consider `event_type` / `repo_id` or `CLUSTER BY AUTO` once gold's queries are known
+- [ ] Alert on non-empty `_rescued_data` in bronze (upstream format changed)
+- [ ] The `bronze` / `silver` schemas and the raw volume were created by hand (the notebooks only create their state volumes); manage them with Terraform in Phase 3
 - [ ] CI pipeline (Phase 3)
