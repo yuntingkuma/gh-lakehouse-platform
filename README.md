@@ -1,6 +1,6 @@
 # gh-lakehouse-platform
 
-A data platform that ingests GitHub's public event stream from [GH Archive](https://www.gharchive.org/) (one JSON file per hour) and refines it into a bronze / silver / gold medallion lakehouse on Databricks, with the whole platform provisioned on AWS by Terraform. **Status:** Phases 0 and 1 complete: raw files land in a volume, Auto Loader loads them into bronze, and an idempotent streaming MERGE builds silver.
+A data platform that ingests GitHub's public event stream from [GH Archive](https://www.gharchive.org/) (one JSON file per hour) and refines it into a bronze / silver / gold medallion lakehouse on Databricks, with the whole platform provisioned on AWS by Terraform. **Status:** Phases 0 and 1 complete: raw files land in a volume, Auto Loader loads them into bronze, and an idempotent streaming MERGE builds silver. Phase 2 (dbt + Airflow) in progress: dbt tests silver and builds a staging view on top of it.
 
 ## Roadmap
 
@@ -8,7 +8,7 @@ A data platform that ingests GitHub's public event stream from [GH Archive](http
 |---|---|---|---|
 | 0 · Python foundation | uv · pytest · ruff · pre-commit · Docker | — | ✅ |
 | 1 · Databricks + Delta | Spark · Delta Lake · Auto Loader · bronze → silver | — | ✅ |
-| 2 · dbt + Airflow | dbt incremental models & snapshots · SCD Type 2 gold · Airflow · data tests | v0.1 | ⬜ |
+| 2 · dbt + Airflow | dbt incremental models & snapshots · SCD Type 2 gold · Airflow · data tests | v0.1 | 🚧 |
 | 3 · CI/CD + Terraform | GitHub Actions · Asset Bundles · Terraform-managed Databricks objects | v0.2 | ⬜ |
 | 4 · AWS | S3 · IAM · hourly ingestion Lambda · Budgets · OIDC | — | ⬜ |
 | 5 · Databricks on AWS | Terraform-built workspace · Unity Catalog metastore · cost monitoring | v0.3 | ⬜ |
@@ -56,6 +56,28 @@ This downloads the hours with `gh-ingest` into `ingestion/data/` (files already 
 - The CLI uses your default Databricks profile. To use another one: `export DATABRICKS_CONFIG_PROFILE=<profile>` before running `make upload`.
 - If your catalog, schema or volume is named differently: `make upload VOLUME=dbfs:/Volumes/<catalog>/<schema>/<volume> START=...`.
 
+### Run dbt
+
+Create `dbt/.env` (git-ignored) with your workspace host and a personal access token. The host is under SQL Warehouses → your warehouse → Connection details; the token under Settings → Developer → Access tokens.
+
+```bash
+DATABRICKS_HOST=<server hostname, without https://>
+DATABRICKS_TOKEN=<personal access token>
+```
+
+Then, from the `dbt/` folder:
+
+```bash
+cd dbt
+uv run --env-file .env dbt debug   # check the connection
+uv run --env-file .env dbt build   # test the sources, build stg_events, test it
+```
+
+- Always run dbt from `dbt/`: it writes `target/` and `logs/` to the current folder, and only `dbt/target/` and `dbt/logs/` are git-ignored.
+- The default `dev` target builds into `workspace.dbt_yunting`. The `prod` target (`workspace.gold`) isn't used yet; see TODO.
+- `http_path` in `profiles.yml` points at this workspace's SQL warehouse; change it to use another one.
+- `not_null` on `repo_id` is a warning, not an error: one known event in silver has no repo.
+
 ## Project structure
 
 ```text
@@ -66,6 +88,14 @@ gh-lakehouse-platform/
 │   ├── 01_bronze_autoloader.py   # Auto Loader: raw volume → workspace.bronze.events
 │   ├── 02_silver_merge.py        # streaming dedup + insert-only MERGE → workspace.silver.events
 │   └── ruff.toml                 # ingestion's ruff rules + Databricks built-in names
+├── dbt/                          # dbt project (dbt Core, run with uv): silver → staging views
+│   ├── dbt_project.yml           # project config: staging models are views
+│   ├── profiles.yml              # dev / prod targets; host and token come from env vars
+│   ├── pyproject.toml            # dbt-databricks, pinned in uv.lock
+│   └── models/staging/
+│       ├── __sources.yml         # silver and bronze sources, data tests on silver
+│       ├── stg_events.sql        # silver.events + payload fields (action, branch, pr_number)
+│       └── stg_events.yml        # column descriptions and tests
 ├── docs/
 │   ├── adr/                      # architecture decision records
 │   │   ├── 0001-bronze-payload.md
@@ -110,6 +140,7 @@ gh-lakehouse-platform/
 - `make upload` to download a range of hours and send them to the raw volume
 - Bronze Auto Loader: incremental, re-runs don't duplicate (396,863 rows from 8 hours, reconciled per file against the raw files). The raw files themselves contain 9 byte-identical duplicate events, kept as delivered; deduplication happens in silver.
 - Silver streaming MERGE: 543,589 rows from 11 hours, one per event id (bronze has 543,598). Passed four idempotency checks: re-run with no new files, 3 new hours (only the new bronze version read), a raw file overwritten under the same name (not re-read), and silver's checkpoint deleted (full re-read, 0 inserted).
+- dbt staging: silver and bronze declared as sources, with tests on silver (unique / not_null `event_id`, accepted `event_type` values, `repo_id` not_null as a warning), and a `stg_events` view with payload fields pulled out (`branch` normalised from two `ref` formats). `dbt build`: PASS=6 WARN=1 ERROR=0.
 
 ### Phase 1 lessons
 
@@ -130,4 +161,6 @@ gh-lakehouse-platform/
 - [ ] Re-check silver's clustering and file pruning once it holds full days of data; consider `event_type` / `repo_id` or `CLUSTER BY AUTO` once gold's queries are known
 - [ ] Alert on non-empty `_rescued_data` in bronze (upstream format changed)
 - [ ] The `bronze` / `silver` schemas and the raw volume were created by hand (the notebooks only create their state volumes); manage them with Terraform in Phase 3
+- [ ] Decide how dbt models map to schemas before using the `prod` target: by default every model lands in the target schema, so staging views would go into `workspace.gold`, and `+schema: staging` would become `gold_staging` unless `generate_schema_name` is overridden
+- [ ] Decide what to do with the one silver event whose `repo_id` is null (ForkEvent `17641500352`); its dbt `not_null` test is set to warn for now
 - [ ] CI pipeline (Phase 3)
