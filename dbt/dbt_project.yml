@@ -1,0 +1,10 @@
+name: gh_lakehouse
+version: "1.0.0"
+profile: gh_lakehouse
+
+model-paths: ["models"]
+
+models:
+  gh_lakehouse:
+    staging:
+      +materialized: view

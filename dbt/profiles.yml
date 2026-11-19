@@ -1,0 +1,19 @@
+gh_lakehouse:
+  target: dev
+  outputs:
+    dev:
+      type: databricks
+      catalog: workspace
+      schema: dbt_yunting
+      host: "{{ env_var('DATABRICKS_HOST') }}"
+      http_path: /sql/1.0/warehouses/94cf76d29398d08c
+      token: "{{ env_var('DATABRICKS_TOKEN') }}"
+      threads: 4
+    prod:
+      type: databricks
+      catalog: workspace
+      schema: gold
+      host: "{{ env_var('DATABRICKS_HOST') }}"
+      http_path: /sql/1.0/warehouses/94cf76d29398d08c
+      token: "{{ env_var('DATABRICKS_TOKEN') }}"
+      threads: 4
