@@ -1,0 +1,22 @@
+version: 2
+
+models:
+  - name: stg_events
+    description: One row per GitHub event from silver, with commonly used payload fields pulled out.
+    columns:
+      - name: event_id
+        data_tests:
+          - unique
+          - not_null
+      - name: ref
+        description: Raw ref. PushEvent uses the full form (refs/heads/main); CreateEvent and DeleteEvent use the bare name, for a branch or a tag.
+      - name: branch
+        description: Branch name for PushEvent, CreateEvent and DeleteEvent; NULL for tags and other events. Use this, not ref, to filter by branch.
+      - name: pr_number
+        description: Pull request number, from payload.pull_request.number. Only set for the three PullRequest* event types.
+      - name: action
+        description: Payload action; its values depend on the event type (e.g. opened/closed for PullRequestEvent, started for WatchEvent).
+      - name: payload
+        description: Full original payload as VARIANT, for fields gold needs later.
+      - name: ref_type
+        description: branch or tag. Only set for CreateEvent and DeleteEvent; PushEvent has no ref_type (its ref is always refs/heads/... or refs/tags/...).
