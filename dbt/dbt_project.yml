@@ -8,3 +8,10 @@ models:
   gh_lakehouse:
     staging:
       +materialized: view
+      +schema: staging
+    gold:
+      +schema: gold
+
+snapshots:
+  gh_lakehouse:
+    +schema: snapshots
