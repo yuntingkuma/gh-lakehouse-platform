@@ -1,24 +1,13 @@
--- One row per repo: its latest name and when that name first appeared.
+-- One row per repo: its current name and when that name's period started.
 -- Feeds snap_repo, the snapshot experiment for ADR 0003.
-with named as (
-    select repo_id, repo_name, created_at, event_id
-    from {{ ref('fct_events') }}
-    where repo_id <> -1
-),
-
-latest as (
-    select repo_id, repo_name
-    from named
-    qualify row_number() over (
-        partition by repo_id order by created_at desc, event_id desc
-    ) = 1
-)
-
+-- Taken from dim_repo's current period, not min(created_at) of the latest name:
+-- for A -> B -> A that min is the first A period, older than B's start, so the
+-- snapshot's updated_at would go backwards and the change back to A would never
+-- be recorded.
 select
-    l.repo_id,
-    l.repo_name,
-    min(n.created_at)  as name_first_seen_at
-from latest as l
-join named as n
-    on n.repo_id = l.repo_id and n.repo_name = l.repo_name
-group by l.repo_id, l.repo_name
+    repo_id,
+    repo_name,
+    valid_from  as name_first_seen_at
+from {{ ref('dim_repo') }}
+where valid_to = timestamp'9999-12-31'
+    and repo_id <> -1

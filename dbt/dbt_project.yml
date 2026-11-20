@@ -13,6 +13,7 @@ models:
       +schema: gold
     intermediate:
       +materialized: view
+      +schema: intermediate
 
 snapshots:
   gh_lakehouse:

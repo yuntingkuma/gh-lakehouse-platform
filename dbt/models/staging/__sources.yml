@@ -36,7 +36,7 @@ sources:
             data_tests:
               - not_null:
                   config:
-                    severity: warn
+                    severity: warn  # ForkEvents without a repo (2 so far); gold maps them to -1, see README TODO
           - name: _silver_loaded_at
             description: When the row was written to silver. NULL for rows written before this column was added (2026-11-20).
 
