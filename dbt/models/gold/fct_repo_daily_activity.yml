@@ -1,0 +1,17 @@
+version: 2
+
+models:
+  - name: fct_repo_daily_activity
+    description: One row per repo per day with at least one star or fork (grain = repo_id × event_date). Answers which repos suddenly get popular.
+    columns:
+      - name: repo_id
+        description: -1 for the unknown repo (one fork has no repo).
+        data_tests:
+          - not_null
+      - name: event_date
+        data_tests:
+          - not_null
+      - name: stars
+        description: WatchEvent with action 'started'.
+      - name: forks
+        description: ForkEvent.

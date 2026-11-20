@@ -36,7 +36,7 @@ sources:
             data_tests:
               - not_null:
                   config:
-                    severity: warn  # known: ForkEvent 17641500352 has a null repo; decide in CP9
+                    severity: warn
           - name: _silver_loaded_at
             description: When the row was written to silver. NULL for rows written before this column was added (2026-11-20).
 
