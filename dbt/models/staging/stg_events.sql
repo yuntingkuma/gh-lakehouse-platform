@@ -18,5 +18,6 @@ select
             then payload:ref::string
     end                                  as branch,
     payload:pull_request.number::bigint  as pr_number,
-    payload
+    payload,
+    _silver_loaded_at
 from {{ source('silver', 'events') }}

@@ -20,3 +20,5 @@ models:
         description: Full original payload as VARIANT, for fields gold needs later.
       - name: ref_type
         description: branch or tag. Only set for CreateEvent and DeleteEvent; PushEvent has no ref_type (its ref is always refs/heads/... or refs/tags/...).
+      - name: _silver_loaded_at
+        description: When the row reached silver; incremental models read only rows newer than what they already hold. NULL for rows loaded before the column existed.
