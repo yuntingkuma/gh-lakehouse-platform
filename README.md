@@ -1,6 +1,6 @@
 # gh-lakehouse-platform
 
-A data platform that ingests GitHub's public event stream from [GH Archive](https://www.gharchive.org/) (one JSON file per hour) and refines it into a bronze / silver / gold medallion lakehouse on Databricks, with the whole platform provisioned on AWS by Terraform. **Status:** Phases 0 and 1 complete: raw files land in a volume, Auto Loader loads them into bronze, and an idempotent streaming MERGE builds silver. Phase 2 (dbt + Airflow) in progress: dbt tests silver and builds a staging view on top of it.
+A data platform that ingests GitHub's public event stream from [GH Archive](https://www.gharchive.org/) (one JSON file per hour) and refines it into a bronze / silver / gold medallion lakehouse on Databricks, with the whole platform provisioned on AWS by Terraform. **Status:** Phases 0 and 1 complete: raw files land in a volume, Auto Loader loads them into bronze, and an idempotent streaming MERGE builds silver. Phase 2 (dbt + Airflow) in progress: dbt tests silver and builds incremental gold facts and SCD Type 2 dimensions on top of it.
 
 ## Roadmap
 
@@ -70,47 +70,61 @@ Then, from the `dbt/` folder:
 ```bash
 cd dbt
 uv run --env-file .env dbt debug   # check the connection
-uv run --env-file .env dbt build   # test the sources, build stg_events, test it
+uv run --env-file .env dbt build   # test the sources, then build and test every model and the snapshot
+uv run --env-file .env dbt build --full-refresh --select fct_events   # rebuild an incremental model from scratch
 ```
 
 - Always run dbt from `dbt/`: it writes `target/` and `logs/` to the current folder, and only `dbt/target/` and `dbt/logs/` are git-ignored.
-- The default `dev` target builds into `workspace.dbt_yunting`. The `prod` target (`workspace.gold`) isn't used yet; see TODO.
+- The default `dev` target builds everything into `workspace.dbt_yunting`. The `prod` target puts staging views in `workspace.staging`, intermediate views in `workspace.intermediate`, gold models in `workspace.gold` and snapshots in `workspace.snapshots` (`generate_schema_name_for_env`); it isn't run yet. To check the mapping without writing to prod: `dbt show --target prod --inline "select '{{ ref('fct_events') }}'"`.
 - `http_path` in `profiles.yml` points at this workspace's SQL warehouse; change it to use another one.
-- `not_null` on `repo_id` is a warning, not an error: one known event in silver has no repo.
+- `not_null` on silver's `repo_id` is a warning, not an error: some ForkEvents have no repo. Gold maps them to `repo_id = -1`.
 
 ## Project structure
 
 ```text
 gh-lakehouse-platform/
-├── Makefile                      # make test / make lint (Docker), make upload (to the volume)
-├── .pre-commit-config.yaml       # ruff + whitespace hooks on every commit
-├── databricks/                   # notebooks, synced to Databricks through a Git folder
-│   ├── 01_bronze_autoloader.py   # Auto Loader: raw volume → workspace.bronze.events
-│   ├── 02_silver_merge.py        # streaming dedup + insert-only MERGE → workspace.silver.events
-│   └── ruff.toml                 # ingestion's ruff rules + Databricks built-in names
-├── dbt/                          # dbt project (dbt Core, run with uv): silver → staging views
-│   ├── dbt_project.yml           # project config: staging models are views
-│   ├── profiles.yml              # dev / prod targets; host and token come from env vars
-│   ├── pyproject.toml            # dbt-databricks, pinned in uv.lock
-│   └── models/staging/
-│       ├── __sources.yml         # silver and bronze sources, data tests on silver
-│       ├── stg_events.sql        # silver.events + payload fields (action, branch, pr_number)
-│       └── stg_events.yml        # column descriptions and tests
+├── Makefile                               # make test / make lint (Docker), make upload (to the volume)
+├── .pre-commit-config.yaml                # ruff + whitespace hooks on every commit
+├── databricks/                            # notebooks, synced to Databricks through a Git folder
+│   ├── 01_bronze_autoloader.py            # Auto Loader: raw volume → workspace.bronze.events
+│   ├── 02_silver_merge.py                 # streaming dedup + insert-only MERGE → workspace.silver.events
+│   └── ruff.toml                          # ingestion's ruff rules + Databricks built-in names
+├── dbt/                                   # dbt project (dbt Core, run with uv): silver → staging → gold
+│   ├── dbt_project.yml                    # materializations and schema per folder
+│   ├── profiles.yml                       # dev / prod targets; host and token come from env vars
+│   ├── pyproject.toml                     # dbt-databricks, pinned in uv.lock
+│   ├── macros/
+│   │   └── generate_schema_name.sql       # custom schemas on prod only, dev schema on dev
+│   ├── models/
+│   │   ├── staging/
+│   │   │   ├── __sources.yml              # silver and bronze sources, data tests on silver
+│   │   │   └── stg_events.*               # view: silver.events + payload fields (action, branch, pr_number)
+│   │   ├── intermediate/
+│   │   │   └── int_repo_current.sql       # current name per repo (from dim_repo), feeds snap_repo
+│   │   └── gold/
+│   │       ├── fct_events.*               # incremental: one row per event, new rows by _silver_loaded_at
+│   │       ├── fct_repo_daily_activity.*  # incremental: stars and forks per repo per day
+│   │       ├── dim_repo.*                 # SCD Type 2 from events, with unit test and unknown member
+│   │       └── dim_actor.*                # SCD Type 2 from events
+│   ├── snapshots/
+│   │   └── snap_repo.yml                  # snapshot experiment for ADR 0003
+│   └── tests/                             # singular tests: grain and one current period per id
 ├── docs/
-│   ├── adr/                      # architecture decision records
+│   ├── adr/                               # architecture decision records
 │   │   ├── 0001-bronze-payload.md
-│   │   └── 0002-silver-clustering.md
-│   └── bq-hive-to-databricks.md  # BigQuery / Hive → Databricks mapping
-└── ingestion/                    # GH Archive ingestion package (gh_ingest)
+│   │   ├── 0002-silver-clustering.md
+│   │   └── 0003-scd2-from-events.md
+│   └── bq-hive-to-databricks.md           # BigQuery / Hive → Databricks mapping
+└── ingestion/                             # GH Archive ingestion package (gh_ingest)
     ├── Dockerfile
-    ├── pyproject.toml            # dependencies, ruff config, CLI entry point
-    ├── uv.lock                   # pinned dependency versions
+    ├── pyproject.toml                     # dependencies, ruff config, CLI entry point
+    ├── uv.lock                            # pinned dependency versions
     ├── src/gh_ingest/
-    │   ├── __main__.py           # CLI: --start, --end, --dest
-    │   └── archive.py            # build URL, download, stream and parse events
+    │   ├── __main__.py                    # CLI: --start, --end, --dest
+    │   └── archive.py                     # build URL, download, stream and parse events
     └── tests/
-        ├── test_archive.py       # offline unit tests (network mocked)
-        └── test_cli.py           # CLI argument parsing and validation
+        ├── test_archive.py                # offline unit tests (network mocked)
+        └── test_cli.py                    # CLI argument parsing and validation
 ```
 
 ## Design decisions
@@ -125,6 +139,11 @@ gh-lakehouse-platform/
 - **`payload` as VARIANT in bronze** — Each event type has its own `payload` shape, and GitHub adds fields without notice. Stored as VARIANT, a new payload field never stops the bronze stream and is never dropped, and reads don't re-parse JSON text. The three options (struct, STRING, VARIANT) were tested before deciding; see [ADR 0001](docs/adr/0001-bronze-payload.md).
 - **Idempotent silver: dedup per batch + insert-only MERGE** — Silver streams new bronze versions and, in `foreachBatch`, keeps one row per id with `QUALIFY ROW_NUMBER()` (the raw files contain byte-identical duplicates), then runs a `MERGE` with only `WHEN NOT MATCHED THEN INSERT`. Events never change, so an existing id is left alone, and a replayed batch inserts nothing. Tested by deleting silver's checkpoint: the stream re-read all of bronze (543,589 deduplicated rows), and the MERGE inserted 0 and updated 0. With append, silver would have doubled; with `WHEN MATCHED THEN UPDATE`, every row would have been rewritten.
 - **Dates from the UTC string, clustered by date** — `event_date` is `to_date(substr(created_at, 1, 10))`, not `date(created_at)`, which follows the session time zone (`2026-10-01T20:00:00Z` is the 2nd in Tokyo). Silver is clustered by `event_date`, and the MERGE matches on `event_id` and `event_date`, so a time-zone-dependent date would make the same event miss and insert a duplicate. See [ADR 0002](docs/adr/0002-silver-clustering.md).
+- **Incremental gold by load time, not event time** — Silver stamps each row with `_silver_loaded_at` (`current_timestamp()`, one value per batch), and `fct_events` reads only rows newer than the max it holds. `created_at` can't be the watermark: hours get loaded out of order, and two hours loaded after `2026-10-31` but dated `2026-10-19` (98,564 rows) would have been skipped. The merge is insert-only (`skip_matched_step`), like silver's, so a wrong filter can't create duplicates. Rows loaded before the column existed are NULL, so the filter uses `coalesce(max(...), '1900-01-01')`.
+- **Daily aggregates recompute whole days** — `fct_repo_daily_activity` (grain: repo × day) recomputes every day that got new stars or forks, from all of that day's events, and merges on `(repo_id, event_date)`; counting only the new rows would overwrite a day's total with a partial one. `replace_where` was tested first and doesn't work here: its condition can't hold a subquery, and dbt fixes `config()` at parse time, so dates looked up with `run_query` never reach the SQL (dbt sent the parse-time default `1900-01-01`).
+- **Unknown member instead of NULL keys** — Some ForkEvents have no repo. Gold facts use `repo_id = -1`, and `dim_repo` has a matching `-1` / "Unknown" row, so fact keys are never NULL and always join (Kimball).
+- **SCD Type 2 from events, not snapshots** — Every event keeps the name it had, so `dim_repo` and `dim_actor` compute each name's validity period from the events (gaps and islands), rebuildable at any time. A dbt snapshot, run once, kept one row per repo and missed every earlier name. See [ADR 0003](docs/adr/0003-scd2-from-events.md).
+- **Schemas per environment** — `generate_schema_name_for_env`: on dev everything goes to the developer's schema; on prod each folder goes to its own schema (`staging`, `intermediate`, `gold`, `snapshots`) instead of dbt's default `gold_staging`-style names.
 
 ## Progress / TODO
 
@@ -141,6 +160,14 @@ gh-lakehouse-platform/
 - Bronze Auto Loader: incremental, re-runs don't duplicate (396,863 rows from 8 hours, reconciled per file against the raw files). The raw files themselves contain 9 byte-identical duplicate events, kept as delivered; deduplication happens in silver.
 - Silver streaming MERGE: 543,589 rows from 11 hours, one per event id (bronze has 543,598). Passed four idempotency checks: re-run with no new files, 3 new hours (only the new bronze version read), a raw file overwritten under the same name (not re-read), and silver's checkpoint deleted (full re-read, 0 inserted).
 - dbt staging: silver and bronze declared as sources, with tests on silver (unique / not_null `event_id`, accepted `event_type` values, `repo_id` not_null as a warning), and a `stg_events` view with payload fields pulled out (`branch` normalised from two `ref` formats). `dbt build`: PASS=6 WARN=1 ERROR=0.
+- dbt gold: incremental `fct_events` (693,212 rows) and `fct_repo_daily_activity`, SCD Type 2 `dim_repo` and `dim_actor`, and the `snap_repo` snapshot experiment. Both incremental models matched a `--full-refresh` rebuild exactly (`EXCEPT ALL` both ways: 0 rows), took two late hours dated 12 days before the newest event without losing a row, and recomputed a whole day when a new hour landed on it (10-19 stars 885 → 1,084, not 199). Every event joins exactly one dim row with its own name. `dbt build`: PASS=23 WARN=1 ERROR=0, including a unit test for names that change back.
+
+### Phase 2 lessons (so far)
+
+- **Event time is not load order.** A watermark on `created_at` silently drops backfilled hours; a load timestamp doesn't.
+- **dbt config is fixed at parse time.** `run_query` results can't reach `config()`; anything that depends on the data belongs in the select.
+- **Check the generated SQL.** dbt-databricks merges with null-safe `<=>` (NULL keys still match), and a merge that inserts nothing still commits a table version. `target/run/` shows exactly what ran.
+- **A snapshot only knows what it has seen.** On an append-only source, the history is already in the data.
 
 ### Phase 1 lessons
 
@@ -161,6 +188,8 @@ gh-lakehouse-platform/
 - [ ] Re-check silver's clustering and file pruning once it holds full days of data; consider `event_type` / `repo_id` or `CLUSTER BY AUTO` once gold's queries are known
 - [ ] Alert on non-empty `_rescued_data` in bronze (upstream format changed)
 - [ ] The `bronze` / `silver` schemas and the raw volume were created by hand (the notebooks only create their state volumes); manage them with Terraform in Phase 3
-- [ ] Decide how dbt models map to schemas before using the `prod` target: by default every model lands in the target schema, so staging views would go into `workspace.gold`, and `+schema: staging` would become `gold_staging` unless `generate_schema_name` is overridden
-- [ ] Decide what to do with the one silver event whose `repo_id` is null (ForkEvent `17641500352`); its dbt `not_null` test is set to warn for now
+- [ ] Decide how to handle ForkEvents without a repo (2 so far, e.g. `17641500352`): they are `repo_id = -1` in gold, and silver's `not_null` test warns
+- [ ] Run the `prod` target (staging / intermediate / gold / snapshots schemas) from a scheduler; `snap_repo`'s history starts over there
+- [ ] `dim_repo` / `dim_actor` re-read all of `fct_events` each run; recompute only ids with new events once that gets slow
+- [ ] `fct_repo_daily_activity` covers stars and forks only; adding measures (pushes, PRs) needs a `--full-refresh`
 - [ ] CI pipeline (Phase 3)

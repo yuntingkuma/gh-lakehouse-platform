@@ -1,0 +1,7 @@
+snapshots:
+  - name: snap_repo
+    relation: ref('int_repo_current')
+    config:
+      unique_key: repo_id
+      strategy: timestamp
+      updated_at: name_first_seen_at

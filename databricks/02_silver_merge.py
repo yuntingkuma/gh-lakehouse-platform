@@ -35,10 +35,17 @@ spark.sql(f"""
         repo_name            STRING,
         org_login            STRING,
         payload              VARIANT,
-        _ingest_source_file  STRING
+        _ingest_source_file  STRING,
+        _silver_loaded_at    TIMESTAMP
     )
     CLUSTER BY (event_date)
 """)
+# Tables created before this column existed get it here. Databricks has no
+# ADD COLUMN IF NOT EXISTS, so check first to keep the notebook re-runnable.
+# Rows written before it keep NULL.
+if "_silver_loaded_at" not in spark.table(TARGET).columns:
+    spark.sql(f"ALTER TABLE {TARGET} ADD COLUMN _silver_loaded_at TIMESTAMP")
+
 
 # COMMAND ----------
 
@@ -65,6 +72,9 @@ def upsert_to_silver(batch_df, batch_id):
     #    duplicates across batches are handled by the MERGE. Copies from the same file
     #    share one _ingest_loaded_at, so the ORDER BY is a tie today; that's fine
     #    while the copies are byte-identical, and picks the latest load otherwise.
+    # 3. _silver_loaded_at is when the row reached silver; dbt reads only rows newer
+    #    than what it already has. current_timestamp() is evaluated once per query,
+    #    so a whole batch shares one value and lands in one commit.
     session.sql("""
         SELECT
             id                                  AS event_id,
@@ -77,12 +87,13 @@ def upsert_to_silver(batch_df, batch_id):
             repo.name                           AS repo_name,
             org.login                           AS org_login,
             payload,
-            _ingest_source_file
+            _ingest_source_file,
+            current_timestamp()                 AS _silver_loaded_at
         FROM bronze_batch
         QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY _ingest_loaded_at DESC) = 1
     """).createOrReplaceTempView("updates")
 
-    # 3. Insert-only: events never change, so an existing event_id is left alone.
+    # 4. Insert-only: events never change, so an existing event_id is left alone.
     #    The event_date condition lets the MERGE skip dates not in this batch
     #    (ADR 0002); it's safe because an event's date comes from its own created_at.
     session.sql(f"""

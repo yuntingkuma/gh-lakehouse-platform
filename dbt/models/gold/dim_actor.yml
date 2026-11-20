@@ -1,0 +1,11 @@
+version: 2
+
+models:
+  - name: dim_actor
+    description: One row per actor login period (SCD Type 2), computed from the events with the same logic as dim_repo. valid_from is the first event with that login, not the actual rename time. actor_id is never NULL in the data, so there is no unknown member.
+    columns:
+      - name: actor_id
+        data_tests:
+          - not_null
+      - name: valid_to
+        description: Start of the next login's period; 9999-12-31 for the current login.
