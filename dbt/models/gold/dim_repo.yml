@@ -1,0 +1,29 @@
+version: 2
+
+models:
+  - name: dim_repo
+    description: One row per repo name period (SCD Type 2), computed from the events. valid_from is the first event with that name, not the actual rename time. Includes repo_id -1 ("Unknown").
+    columns:
+      - name: repo_id
+        data_tests:
+          - not_null
+      - name: valid_to
+        description: Start of the next name's period; 9999-12-31 for the current name.
+
+unit_tests:
+  - name: dim_repo_name_changes_back
+    description: A repo renamed A → B → A gets three periods; the two A periods must not merge.
+    model: dim_repo
+    given:
+      - input: ref('fct_events')
+        rows:
+          - {event_id: '1', repo_id: 1, repo_name: 'a', created_at: '2026-10-01 00:00:00'}
+          - {event_id: '2', repo_id: 1, repo_name: 'a', created_at: '2026-10-02 00:00:00'}
+          - {event_id: '3', repo_id: 1, repo_name: 'b', created_at: '2026-10-05 00:00:00'}
+          - {event_id: '4', repo_id: 1, repo_name: 'a', created_at: '2026-10-09 00:00:00'}
+    expect:
+      rows:
+        - {repo_id: 1, repo_name: 'a', valid_from: '2026-10-01 00:00:00', valid_to: '2026-10-05 00:00:00'}
+        - {repo_id: 1, repo_name: 'b', valid_from: '2026-10-05 00:00:00', valid_to: '2026-10-09 00:00:00'}
+        - {repo_id: 1, repo_name: 'a', valid_from: '2026-10-09 00:00:00', valid_to: '9999-12-31 00:00:00'}
+        - {repo_id: -1, repo_name: 'Unknown', valid_from: '1900-01-01 00:00:00', valid_to: '9999-12-31 00:00:00'}
