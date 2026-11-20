@@ -11,6 +11,8 @@ models:
       +schema: staging
     gold:
       +schema: gold
+    intermediate:
+      +materialized: view
 
 snapshots:
   gh_lakehouse:
