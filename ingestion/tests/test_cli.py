@@ -5,10 +5,11 @@ import sys
 from pathlib import Path
 
 import pytest
+import requests
 
 import gh_ingest.__main__ as cli
 from gh_ingest.__main__ import parse_args
-from gh_ingest.archive import RangeResult
+from gh_ingest.archive import RangeResult, write_manifest
 
 
 # --- Test 1: parse_args (valid input) ---
@@ -79,8 +80,8 @@ def write_events(path, types):
 def test_main_counts_events_across_files(tmp_path, monkeypatch, capsys):
     # 1. Two downloaded hours, nothing missing
     files = [
-        write_events(tmp_path / "a.json.gz", ["PushEvent", "PushEvent"]),
-        write_events(tmp_path / "b.json.gz", ["PushEvent", "WatchEvent"]),
+        write_events(tmp_path / "2026-10-01-5.json.gz", ["PushEvent", "PushEvent"]),
+        write_events(tmp_path / "2026-10-01-6.json.gz", ["PushEvent", "WatchEvent"]),
     ]
     monkeypatch.setattr(
         cli,
@@ -119,3 +120,122 @@ def test_main_exits_1_when_hours_are_missing(monkeypatch, capsys):
 
     # 3. The missing hour is reported on stderr
     assert "2026-10-01T06" in capsys.readouterr().err
+
+
+# --- Test 4: manifests ---
+def run_main(monkeypatch, files):
+    """Run main() with download_range replaced by a fixed list of files."""
+    monkeypatch.setattr(
+        cli,
+        "download_range",
+        lambda *args, **kwargs: RangeResult(downloaded=files, missing=[]),
+    )
+    monkeypatch.setattr(sys, "argv", ["gh-ingest", "--start", "2026-10-01T05"])
+    cli.main()
+
+
+def read_manifest(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_manifest_counts_last_record_without_newline(tmp_path, monkeypatch):
+    # 1. Like 2026-10-31-22: the last record has no trailing newline
+    path = write_events(tmp_path / "2026-10-01-5.json.gz", ["PushEvent"] * 3)
+    raw = gzip.decompress(path.read_bytes()).rstrip(b"\n")
+    path.write_bytes(gzip.compress(raw))
+
+    run_main(monkeypatch, [path])
+
+    # 2. Records are parsed one by one, so the count is still 3 (wc -l would say 2)
+    assert read_manifest(tmp_path / "2026-10-01-5.manifest.json")["records"] == 3
+
+
+def test_manifest_content(tmp_path, monkeypatch):
+    path = write_events(tmp_path / "2026-10-01-5.json.gz", ["PushEvent", "WatchEvent"])
+
+    run_main(monkeypatch, [path])
+
+    manifest = read_manifest(tmp_path / "2026-10-01-5.manifest.json")
+    assert manifest["file"] == "2026-10-01-5.json.gz"
+    assert manifest["hour"] == "2026-10-01T05:00:00Z"
+    assert manifest["records"] == 2
+    assert manifest["bytes"] == path.stat().st_size
+    assert len(manifest["sha256"]) == 64
+
+
+def test_manifest_same_hour_twice(tmp_path, monkeypatch):
+    path = write_events(tmp_path / "2026-10-01-5.json.gz", ["PushEvent"])
+
+    run_main(monkeypatch, [path])
+    first = (tmp_path / "2026-10-01-5.manifest.json").read_bytes()
+    run_main(monkeypatch, [path])
+
+    # 1. Still one manifest (no leftover .part file), with identical bytes
+    assert sorted(p.name for p in tmp_path.glob("*.manifest.json*")) == [
+        "2026-10-01-5.manifest.json"
+    ]
+    assert (tmp_path / "2026-10-01-5.manifest.json").read_bytes() == first
+
+
+def test_manifest_written_for_existing_file(tmp_path, monkeypatch):
+    # 1. The file is already there, so download_hour must not touch the network
+    write_events(tmp_path / "2026-10-01-5.json.gz", ["PushEvent"])
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("an existing file must not be downloaded again")
+
+    monkeypatch.setattr(requests, "get", no_network)
+    monkeypatch.setattr(
+        sys, "argv", ["gh-ingest", "--start", "2026-10-01T05", "--dest", str(tmp_path)]
+    )
+
+    # 2. Real download_range this time: the existing file still gets a manifest
+    cli.main()
+    assert read_manifest(tmp_path / "2026-10-01-5.manifest.json")["records"] == 1
+
+
+def test_no_manifest_for_missing_hour(tmp_path, monkeypatch):
+    # 1. GH Archive answers 404 for the hour
+    class NotFound:
+        status_code = 404
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def raise_for_status(self):
+            raise requests.HTTPError(response=self)
+
+    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: NotFound())
+    monkeypatch.setattr(
+        sys, "argv", ["gh-ingest", "--start", "2026-10-01T05", "--dest", str(tmp_path)]
+    )
+
+    # 2. main still exits 1 for the missing hour, and writes no manifest (decision 4)
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main()
+    assert exc_info.value.code == 1
+    assert list(tmp_path.glob("*.manifest.json")) == []
+
+
+def test_manifest_write_failure_leaves_nothing(tmp_path, monkeypatch):
+    path = write_events(tmp_path / "2026-10-01-5.json.gz", ["PushEvent"])
+
+    # 1. Fail halfway: the .part file is written, then the write raises.
+    #    (Raising before writing would pass even without the cleanup.)
+    real_write_text = Path.write_text
+
+    def write_then_fail(self, *args, **kwargs):
+        real_write_text(self, *args, **kwargs)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_text", write_then_fail)
+
+    # 2. The error still reaches the caller
+    with pytest.raises(OSError):
+        write_manifest(path, 1)
+
+    # 3. No half-written .part and no final manifest are left behind
+    assert list(tmp_path.glob("*.manifest.json*")) == []

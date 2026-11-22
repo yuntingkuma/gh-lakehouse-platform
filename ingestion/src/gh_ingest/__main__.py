@@ -4,7 +4,13 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from gh_ingest.archive import download_range, iter_events, iter_hours, parse_event
+from gh_ingest.archive import (
+    download_range,
+    iter_events,
+    iter_hours,
+    parse_event,
+    write_manifest,
+)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -54,10 +60,13 @@ def main() -> None:
     # 1. download every hour in the range (or reuse existing files)
     result = download_range(args.start, args.end, args.dest)
 
-    # 2. count each event type across all downloaded files
+    # 2. count each event type across all downloaded files, and write each file's
+    #    manifest from the same pass (files that already existed get one too)
     counts = Counter()
     for path in result.downloaded:
-        counts.update(parse_event(raw).type for raw in iter_events(path))
+        file_counts = Counter(parse_event(raw).type for raw in iter_events(path))
+        counts.update(file_counts)
+        write_manifest(path, file_counts.total())
 
     # 3. print from most to least
     for event_type, n in counts.most_common():

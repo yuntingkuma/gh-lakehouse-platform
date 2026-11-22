@@ -41,7 +41,7 @@ uv run gh-ingest --start 2026-10-01T05                                  # one ho
 uv run gh-ingest --start 2026-10-19T22 --end 2026-10-20T01 --dest /tmp/gharchive   # 4 hours, end inclusive
 ```
 
-This downloads every hour from `--start` to `--end` (both included) and prints event counts by type across all of them. Hours that GH Archive doesn't have yet are skipped and listed at the end, and the command exits with code 1 so a scheduler notices. See [ingestion/README.md](ingestion/README.md) for package details.
+This downloads every hour from `--start` to `--end` (both included) and prints event counts by type across all of them. Next to each file it writes a manifest (`2026-10-19-5.json.gz` → `2026-10-19-5.manifest.json`) with the file name, hour, record count, size and sha256 (files that were already there get one too). Hours that GH Archive doesn't have yet are skipped and listed at the end, and the command exits with code 1 so a scheduler notices. See [ingestion/README.md](ingestion/README.md) for package details.
 
 ### Upload to Databricks
 
@@ -51,10 +51,10 @@ From the repo root:
 make upload START=2026-10-19T00 END=2026-10-19T23   # END is optional; without it, one hour
 ```
 
-This downloads the hours with `gh-ingest` into `ingestion/data/` (files already there are reused), then uploads every `.json.gz` in that folder to the raw volume, `/Volumes/workspace/bronze/gharchive_raw/`. Files already in the volume are skipped, so re-running is safe. If an hour is missing, the files that did download are still uploaded and the target fails at the end.
+This downloads the hours with `gh-ingest` into `ingestion/data/` (files already there are reused), then uploads every `.json.gz` in that folder to the raw volume, `/Volumes/workspace/bronze/gharchive_raw/`. Files already in the volume are skipped, so re-running is safe. The manifests (`file`, `hour`, `records`, `bytes`, `sha256`, one JSON line each) go to their own volume, `/Volumes/workspace/bronze/gharchive_manifest/`, always overwritten; Auto Loader never reads it. If an hour is missing, the files that did download are still uploaded and the target fails at the end.
 
 - The CLI uses your default Databricks profile. To use another one: `export DATABRICKS_CONFIG_PROFILE=<profile>` before running `make upload`.
-- If your catalog, schema or volume is named differently: `make upload VOLUME=dbfs:/Volumes/<catalog>/<schema>/<volume> START=...`.
+- If your catalog, schema or volume is named differently: `make upload VOLUME=dbfs:/Volumes/<catalog>/<schema>/<volume> MANIFESTS=dbfs:/Volumes/<catalog>/<schema>/<volume> START=...`.
 
 ### Run dbt
 
@@ -83,7 +83,7 @@ uv run --env-file .env dbt build --full-refresh --select fct_events   # rebuild 
 
 ```text
 gh-lakehouse-platform/
-├── Makefile                               # make test / make lint (Docker), make upload (to the volume)
+├── Makefile                               # make test / make lint (Docker), make upload (files + manifests)
 ├── .pre-commit-config.yaml                # ruff + whitespace hooks on every commit
 ├── databricks/                            # notebooks, synced to Databricks through a Git folder
 │   ├── 01_bronze_autoloader.py            # Auto Loader: raw volume → workspace.bronze.events
@@ -133,9 +133,10 @@ gh-lakehouse-platform/
 - **Idempotent re-runs** — If the target file already exists, `download_hour` returns without touching the network. Because of the atomic rename, an existing file is always complete, so a scheduler can safely retry or backfill the same hour.
 - **Skip 404s, fail on everything else** — When downloading a range, a 404 is skipped and reported instead of failing the whole run, because it means the hour isn't published yet (the last hours of a range often aren't). A 500 or a network error is raised: it's usually temporary, so skipping it could silently drop an hour that does exist. If any hour is missing, the CLI still exits with code 1 so a scheduler sees the gap. Retrying is cheap: files already downloaded are skipped, so only the missing hours are fetched again.
 - **Streaming parse** — `iter_events` is a generator that decompresses and parses one line at a time, so memory stays flat whether it reads one hour (~80k events, ~19 MB) or a full year.
+- **A manifest per hour** — While counting a file's events, `gh-ingest` writes its manifest (record count parsed record by record, size, sha256), atomically like the data file, with no timestamp so the same file always gives the same bytes. One manifest per hour, so re-runs overwrite instead of piling up, and none for a 404 hour: no file, no manifest; the exit code already reports the gap. Manifests live in their own volume so Auto Loader can't pick them up. Reconciled against bronze per file: all 14 hours match (693,221 rows).
 - **Offline, deterministic tests** — `requests.get` is replaced with `monkeypatch`, so the suite never hits the network: it runs in under a second, can't fail because of a GH Archive outage, and is ready for CI. Tests cover the success, already-exists and mid-download-failure paths, a 404 being skipped while a 500 is raised, and the CLI's input validation and exit codes.
 - **Reproducible builds** — Dependencies are pinned in `uv.lock` and installed with `--locked`. The uv version (0.13.1) and the pre-commit hook revisions are pinned too, so a build today and three months from now, on a laptop or in CI, gets the same environment.
-- **Trust the data, not the docs** — Real files showed that the hour in the URL is not zero-padded (`2026-10-19-5.json.gz`) and that the event `id` is a string, not an integer. The URL builder and the `Event` dataclass follow the actual data.
+- **Trust the data, not the docs** — Real files showed that the hour in the URL is not zero-padded (`2026-10-19-5.json.gz`), that the event `id` is a string, not an integer, and that some ForkEvents have an empty `repo` object (`{}`). The URL builder and the `Event` dataclass follow the actual data.
 - **`payload` as VARIANT in bronze** — Each event type has its own `payload` shape, and GitHub adds fields without notice. Stored as VARIANT, a new payload field never stops the bronze stream and is never dropped, and reads don't re-parse JSON text. The three options (struct, STRING, VARIANT) were tested before deciding; see [ADR 0001](docs/adr/0001-bronze-payload.md).
 - **Idempotent silver: dedup per batch + insert-only MERGE** — Silver streams new bronze versions and, in `foreachBatch`, keeps one row per id with `QUALIFY ROW_NUMBER()` (the raw files contain byte-identical duplicates), then runs a `MERGE` with only `WHEN NOT MATCHED THEN INSERT`. Events never change, so an existing id is left alone, and a replayed batch inserts nothing. Tested by deleting silver's checkpoint: the stream re-read all of bronze (543,589 deduplicated rows), and the MERGE inserted 0 and updated 0. With append, silver would have doubled; with `WHEN MATCHED THEN UPDATE`, every row would have been rewritten.
 - **Dates from the UTC string, clustered by date** — `event_date` is `to_date(substr(created_at, 1, 10))`, not `date(created_at)`, which follows the session time zone (`2026-10-01T20:00:00Z` is the 2nd in Tokyo). Silver is clustered by `event_date`, and the MERGE matches on `event_id` and `event_date`, so a time-zone-dependent date would make the same event miss and insert a duplicate. See [ADR 0002](docs/adr/0002-silver-clustering.md).
@@ -153,10 +154,11 @@ gh-lakehouse-platform/
 - CLI that downloads a range of hours and counts events by type (`--start`, `--end` inclusive, `--dest`)
 - Atomic, idempotent downloads with cleanup on failure
 - Skip missing hours (404), report them, and exit non-zero
-- 32 offline unit tests with pytest
+- 39 offline unit tests with pytest
 - ruff lint and format enforced through pre-commit
 - Dockerized test and lint through `make`
 - `make upload` to download a range of hours and send them to the raw volume
+- A manifest per hour (record count, size, sha256), uploaded to its own volume; all 14 loaded hours reconcile with bronze per file (693,221 rows; silver has 9 fewer, the duplicates). Backfilling them exposed a crash on ForkEvents with an empty `repo`, fixed in `parse_event`.
 - Bronze Auto Loader: incremental, re-runs don't duplicate (396,863 rows from 8 hours, reconciled per file against the raw files). The raw files themselves contain 9 byte-identical duplicate events, kept as delivered; deduplication happens in silver.
 - Silver streaming MERGE: 543,589 rows from 11 hours, one per event id (bronze has 543,598). Passed four idempotency checks: re-run with no new files, 3 new hours (only the new bronze version read), a raw file overwritten under the same name (not re-read), and silver's checkpoint deleted (full re-read, 0 inserted).
 - dbt staging: silver and bronze declared as sources, with tests on silver (unique / not_null `event_id`, accepted `event_type` values, `repo_id` not_null as a warning), and a `stg_events` view with payload fields pulled out (`branch` normalised from two `ref` formats). `dbt build`: PASS=6 WARN=1 ERROR=0.
@@ -168,6 +170,7 @@ gh-lakehouse-platform/
 - **dbt config is fixed at parse time.** `run_query` results can't reach `config()`; anything that depends on the data belongs in the select.
 - **Check the generated SQL.** dbt-databricks merges with null-safe `<=>` (NULL keys still match), and a merge that inserts nothing still commits a table version. `target/run/` shows exactly what ran.
 - **A snapshot only knows what it has seen.** On an append-only source, the history is already in the data.
+- **A failure that blocks nothing is easy to miss.** `gh-ingest` crashed every time it processed the two files with an empty `repo`, but `make upload` uploads anyway and only fails at the end. The manifest needs every record parsed, which finally made the crash visible.
 
 ### Phase 1 lessons
 
@@ -182,12 +185,12 @@ gh-lakehouse-platform/
 ### TODO
 
 - [ ] Retry with backoff on network errors and 5xx responses
-- [ ] Validate downloaded files (e.g. gzip integrity) before treating them as complete
+- [ ] Check uploaded files against their manifest (`bytes`, `sha256` are recorded but not compared yet), and gzip integrity before treating a download as complete
 - [ ] Scheduled bronze and silver jobs with automatic retries (a new upstream column stops each stream once)
 - [ ] `make upload`: upload only the requested range instead of every file in `ingestion/data/`
 - [ ] Re-check silver's clustering and file pruning once it holds full days of data; consider `event_type` / `repo_id` or `CLUSTER BY AUTO` once gold's queries are known
 - [ ] Alert on non-empty `_rescued_data` in bronze (upstream format changed)
-- [ ] The `bronze` / `silver` schemas and the raw volume were created by hand (the notebooks only create their state volumes); manage them with Terraform in Phase 3
+- [ ] The `bronze` / `silver` schemas, the raw volume and the manifest volume were created by hand (the notebooks only create their state volumes); manage them with Terraform in Phase 3
 - [ ] Decide how to handle ForkEvents without a repo (2 so far, e.g. `17641500352`): they are `repo_id = -1` in gold, and silver's `not_null` test warns
 - [ ] Run the `prod` target (staging / intermediate / gold / snapshots schemas) from a scheduler; `snap_repo`'s history starts over there
 - [ ] `dim_repo` / `dim_actor` re-read all of `fct_events` each run; recompute only ids with new events once that gets slow

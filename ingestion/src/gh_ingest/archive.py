@@ -1,4 +1,5 @@
 import gzip
+import hashlib
 import json
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -107,6 +108,51 @@ def download_hour(dt: datetime, dest_dir: Path) -> Path:
     tmp_path.replace(file_path)
 
     return file_path
+
+
+def manifest_path(data_path: Path) -> Path:
+    # 2026-10-19-5.json.gz -> 2026-10-19-5.manifest.json, next to the data file
+    return data_path.with_name(
+        data_path.name.removesuffix(".json.gz") + ".manifest.json"
+    )
+
+
+def write_manifest(data_path: Path, records: int) -> Path:
+    """Write the manifest for one downloaded hour, next to its data file.
+
+    records is counted by the caller while it reads the events, so the file
+    isn't parsed twice. The content depends only on the file, so re-running
+    rewrites the manifest with the same bytes.
+    """
+    # 1. the hour comes from the file name (GH Archive's hour has no leading zero)
+    hour = datetime.strptime(data_path.name.removesuffix(".json.gz"), "%Y-%m-%d-%H")
+
+    # 2. fingerprint of the compressed file
+    with open(data_path, "rb") as f:
+        sha256 = hashlib.file_digest(f, "sha256").hexdigest()
+
+    manifest = {
+        "file": data_path.name,
+        "hour": f"{hour:%Y-%m-%dT%H}:00:00Z",
+        "records": records,
+        "bytes": data_path.stat().st_size,
+        "sha256": sha256,
+    }
+
+    # 3. same atomic write as download_hour: temp file first, then rename.
+    #    One JSON object on one line, because read_files reads JSON Lines by default.
+    path = manifest_path(data_path)
+    tmp_path = path.with_name(path.name + ".part")
+    try:
+        tmp_path.write_text(
+            json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8"
+        )
+    except BaseException:
+        # 4. write failed -> remove the half-written temp file, then re-raise
+        tmp_path.unlink(missing_ok=True)
+        raise
+    tmp_path.replace(path)
+    return path
 
 
 @dataclass(frozen=True)
