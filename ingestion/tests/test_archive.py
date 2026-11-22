@@ -109,7 +109,7 @@ def test_parse_event_success():
     assert event_obj.created_at.tzinfo == datetime.UTC
 
 
-# --- Test 4: parse_event (missing field; expected to throw an error) ---
+# --- Test 4a: parse_event (missing field; expected to throw an error) ---
 def test_parse_event_missing_field_raises_error():
     # 1. create a piece of raw data that intentionally lacks the 'actor' field
     broken_raw_event = {
@@ -123,6 +123,21 @@ def test_parse_event_missing_field_raises_error():
     # When force the parsing of this malformed data, a `KeyError` must be raised
     with pytest.raises(KeyError):
         parse_event(broken_raw_event)
+
+
+# --- Test 4b: parse_event (empty repo, as in real ForkEvents) ---
+def test_parse_event_empty_repo():
+    # Real ForkEvents (e.g. 17627174416 in 2026-10-19-17) have "repo": {}
+    raw_event = {
+        "id": "17627174416",
+        "type": "ForkEvent",
+        "actor": {"login": "octocat"},
+        "repo": {},
+        "created_at": "2026-10-19T17:34:53Z",
+    }
+
+    # Parsed instead of raising KeyError, so the file can still be counted
+    assert parse_event(raw_event).repo_name is None
 
 
 # --- Test 5: download_hour ---
