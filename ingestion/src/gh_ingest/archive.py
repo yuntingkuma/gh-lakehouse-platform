@@ -58,7 +58,7 @@ class Event:
     id: str
     type: str
     actor_login: str
-    repo_name: str
+    repo_name: str | None
     created_at: datetime
 
 
@@ -69,7 +69,8 @@ def parse_event(raw: dict) -> Event:
         id=raw["id"],
         type=raw["type"],
         actor_login=raw["actor"]["login"],
-        repo_name=raw["repo"]["name"],
+        # some ForkEvents have an empty repo object ({}), e.g. 17627174416
+        repo_name=raw["repo"].get("name"),
         created_at=datetime.fromisoformat(raw["created_at"]),
     )
 
