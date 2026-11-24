@@ -3,12 +3,27 @@ version: 2
 models:
   - name: dim_repo
     description: One row per repo name period (SCD Type 2), computed from the events. valid_from is the first event with that name, not the actual rename time. Includes repo_id -1 ("Unknown").
+    config:
+      contract:
+        enforced: true
     columns:
       - name: repo_id
+        data_type: bigint
+        constraints:
+          - type: not_null
         data_tests:
           - not_null
+      - name: repo_name
+        data_type: string
+      - name: valid_from
+        data_type: timestamp
+        constraints:
+          - type: not_null
       - name: valid_to
+        data_type: timestamp
         description: Start of the next name's period; 9999-12-31 for the current name.
+        constraints:
+          - type: not_null
 
 unit_tests:
   - name: dim_repo_name_changes_back

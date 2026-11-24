@@ -3,12 +3,45 @@ version: 2
 models:
   - name: fct_events
     description: One row per GitHub event (grain = one event), loaded incrementally from stg_events by _silver_loaded_at.
+    config:
+      contract:
+        enforced: true
     columns:
       - name: event_id
+        data_type: string
+        constraints:
+          - type: not_null
         data_tests:
           - unique
           - not_null
+      - name: event_type
+        data_type: string
+      - name: created_at
+        data_type: timestamp
+      - name: event_date
+        data_type: date
+        constraints:
+          - type: not_null
+      - name: actor_id
+        data_type: bigint
+      - name: actor_login
+        data_type: string
       - name: repo_id
+        data_type: bigint
         description: -1 when the event has no repo (Kimball's unknown member), so this key is never NULL.
+        constraints:
+          - type: not_null
         data_tests:
           - not_null
+      - name: repo_name
+        data_type: string
+      - name: org_login
+        data_type: string
+      - name: action
+        data_type: string
+      - name: branch
+        data_type: string
+      - name: pr_number
+        data_type: bigint
+      - name: _silver_loaded_at
+        data_type: timestamp

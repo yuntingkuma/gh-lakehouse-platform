@@ -1,0 +1,14 @@
+version: 2
+
+models:
+  - name: stg_manifest
+    description: One row per GH Archive file from the manifests in /Volumes/workspace/bronze/gharchive_manifest/ (file, hour, record count, size, sha256).
+    columns:
+      - name: file
+        data_tests:
+          - unique
+          - not_null
+      - name: records
+        description: Events in the file, parsed record by record.
+        data_tests:
+          - not_null
