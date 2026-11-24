@@ -3,9 +3,15 @@ version: 2
 sources:
   - name: silver
     database: workspace
-    schema: silver
+    # var for failure drills against a copy: --vars '{silver_schema: silver_drill}'
+    schema: "{{ var('silver_schema', 'silver') }}"
     tables:
       - name: events
+        config:
+          loaded_at_field: _silver_loaded_at
+          freshness:
+            warn_after: {count: 26, period: hour}
+            error_after: {count: 50, period: hour}
         columns:
           - name: event_id
             data_tests:
@@ -45,3 +51,9 @@ sources:
     schema: bronze
     tables:
       - name: events
+        columns:
+          - name: _rescued_data
+            data_tests:
+              - always_null:
+                  config:
+                    severity: warn  # upstream format changed; look before deciding

@@ -3,15 +3,32 @@ version: 2
 models:
   - name: fct_repo_daily_activity
     description: One row per repo per day with at least one star or fork (grain = repo_id × event_date). Answers which repos suddenly get popular.
+    config:
+      contract:
+        enforced: true
+    constraints:
+      - type: check
+        name: has_star_or_fork
+        expression: "stars + forks > 0"
     columns:
       - name: repo_id
-        description: -1 for the unknown repo (one fork has no repo).
+        data_type: bigint
+        description: -1 for the unknown repo (some forks have no repo).
+        constraints:
+          - type: not_null
         data_tests:
           - not_null
       - name: event_date
+        data_type: date
+        constraints:
+          - type: not_null
         data_tests:
           - not_null
       - name: stars
+        data_type: bigint
         description: WatchEvent with action 'started'.
       - name: forks
+        data_type: bigint
         description: ForkEvent.
+      - name: _max_silver_loaded_at
+        data_type: timestamp

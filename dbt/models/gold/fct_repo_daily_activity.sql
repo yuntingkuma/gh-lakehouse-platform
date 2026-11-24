@@ -2,6 +2,7 @@
     materialized='incremental',
     incremental_strategy='merge',
     unique_key=['repo_id', 'event_date'],
+    on_schema_change='fail',
     liquid_clustered_by=['event_date']
 ) }}
 

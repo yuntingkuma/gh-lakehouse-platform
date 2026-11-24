@@ -3,6 +3,7 @@
     incremental_strategy='merge',
     unique_key='event_id',
     skip_matched_step=true,
+    on_schema_change='fail',
     liquid_clustered_by=['event_date']
 ) }}
 
