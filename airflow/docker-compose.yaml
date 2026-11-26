@@ -48,11 +48,12 @@
 ---
 x-airflow-common:
   &airflow-common
-  # In order to add custom dependencies or upgrade provider distributions you can use your extended image.
-  # Comment the image line, place your Dockerfile in the directory where you placed the docker-compose.yaml
-  # and uncomment the "build" line below, Then run `docker-compose build` to build the images.
-  image: ${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.0}
-  # build: .
+  # Custom image (airflow/Dockerfile): adds the Databricks provider, gh-ingest, the databricks
+  # CLI and dbt. The context is the repo root so the image can install ingestion/ and dbt/.
+  build:
+    context: ..
+    dockerfile: airflow/Dockerfile
+  image: gh-lakehouse-airflow:3.4.0
   env_file:
     - ${ENV_FILE_PATH:-.env}
   environment:
@@ -66,6 +67,9 @@ x-airflow-common:
     AIRFLOW__CORE__EXECUTION_API_SERVER_URL: 'http://airflow-apiserver:8080/execution/'
     AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:-airflow_jwt_secret}
     AIRFLOW__API_AUTH__JWT_ISSUER: ${AIRFLOW__API_AUTH__JWT_ISSUER:-airflow}
+    # task 2's Databricks connection, built from the same host and token as tasks 1 and 3,
+    # so a new token only goes into .env once (tokens are dapi + alphanumerics: no URL encoding)
+    AIRFLOW_CONN_DATABRICKS_DEFAULT: databricks://@${DATABRICKS_HOST}?token=${DATABRICKS_TOKEN}
     # yamllint disable rule:line-length
     # Use simple http server on scheduler for health checks
     # See https://airflow.apache.org/docs/apache-airflow/stable/administration-and-deployment/logging-monitoring/check-health.html#scheduler-health-check-server
@@ -81,6 +85,10 @@ x-airflow-common:
     - ${AIRFLOW_PROJ_DIR:-.}/logs:/opt/airflow/logs
     - ${AIRFLOW_PROJ_DIR:-.}/config:/opt/airflow/config
     - ${AIRFLOW_PROJ_DIR:-.}/plugins:/opt/airflow/plugins
+    # the dbt project, live: model changes don't need an image rebuild
+    - ${AIRFLOW_PROJ_DIR:-.}/../dbt:/opt/airflow/dbt
+    # where task 1 downloads GH Archive files (the same folder make upload uses)
+    - ${AIRFLOW_PROJ_DIR:-.}/../ingestion/data:/opt/airflow/gharchive
   user: "${AIRFLOW_UID:-50000}:0"
   depends_on:
     &airflow-common-depends-on
