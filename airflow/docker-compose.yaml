@@ -87,7 +87,8 @@ x-airflow-common:
     - ${AIRFLOW_PROJ_DIR:-.}/plugins:/opt/airflow/plugins
     # the dbt project, live: model changes don't need an image rebuild
     - ${AIRFLOW_PROJ_DIR:-.}/../dbt:/opt/airflow/dbt
-    # where task 1 downloads GH Archive files (the same folder make upload uses)
+    # where task 1 downloads GH Archive files: one subfolder per day, so a run uploads
+    # only its own day (make upload sends every file in ingestion/data/)
     - ${AIRFLOW_PROJ_DIR:-.}/../ingestion/data:/opt/airflow/gharchive
   user: "${AIRFLOW_UID:-50000}:0"
   depends_on:
