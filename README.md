@@ -1,6 +1,6 @@
 # gh-lakehouse-platform
 
-A data platform that ingests GitHub's public event stream from [GH Archive](https://www.gharchive.org/) (one JSON file per hour) and refines it into a bronze / silver / gold medallion lakehouse on Databricks, with the whole platform provisioned on AWS by Terraform. **Status:** Phases 0 and 1 complete: raw files land in a volume, Auto Loader loads them into bronze, and an idempotent streaming MERGE builds silver. Phase 2 (dbt + Airflow) in progress: dbt builds incremental gold facts and SCD Type 2 dimensions on top of silver, with contracts on gold and tests that reconcile every layer from the source files to gold.
+A data platform that ingests GitHub's public event stream from [GH Archive](https://www.gharchive.org/) (one JSON file per hour) and refines it into a bronze / silver / gold medallion lakehouse on Databricks, with the whole platform provisioned on AWS by Terraform. **Status:** Phases 0–2 complete. An Airflow DAG runs the pipeline once a day: it downloads the day's 24 hours with a manifest per file, a Databricks Job loads bronze (Auto Loader) and silver (an idempotent streaming MERGE), and dbt builds incremental gold facts and SCD Type 2 dimensions in prod, with contracts on gold and tests that reconcile every layer from the source files to gold. November 1–26, 2026 is loaded (4.6 million events; 5.3 million in total with 14 October hours). Next: the v0.1 release.
 
 ## Roadmap
 
@@ -8,7 +8,7 @@ A data platform that ingests GitHub's public event stream from [GH Archive](http
 |---|---|---|---|
 | 0 · Python foundation | uv · pytest · ruff · pre-commit · Docker | — | ✅ |
 | 1 · Databricks + Delta | Spark · Delta Lake · Auto Loader · bronze → silver | — | ✅ |
-| 2 · dbt + Airflow | dbt incremental models & snapshots · SCD Type 2 gold · Airflow · data tests | v0.1 | 🚧 |
+| 2 · dbt + Airflow | dbt incremental models & snapshots · SCD Type 2 gold · Airflow · data tests | v0.1 | ✅ |
 | 3 · CI/CD + Terraform | GitHub Actions · Asset Bundles · Terraform-managed Databricks objects | v0.2 | ⬜ |
 | 4 · AWS | S3 · IAM · hourly ingestion Lambda · Budgets · OIDC | — | ⬜ |
 | 5 · Databricks on AWS | Terraform-built workspace · Unity Catalog metastore · cost monitoring | v0.3 | ⬜ |
@@ -21,6 +21,7 @@ A data platform that ingests GitHub's public event stream from [GH Archive](http
 - [Docker](https://www.docker.com/) and `make` — to run tests and lint (`make test`, `make lint`). `make` ships with macOS (Xcode Command Line Tools) and most Linux distributions.
 - [uv](https://docs.astral.sh/uv/) — to run the CLI locally. No separate Python install is needed: uv provisions the version pinned in `ingestion/.python-version` (3.13).
 - [Databricks CLI](https://docs.databricks.com/aws/en/dev-tools/cli/), logged in with `databricks auth login` — only for `make upload`.
+- For the scheduled pipeline: Docker Desktop with at least 4 GB of memory, a Databricks personal access token, and optionally a Slack incoming webhook for failure alerts.
 
 ### Run tests
 
@@ -77,16 +78,42 @@ uv run --env-file .env dbt build --vars '{silver_schema: silver_drill}' --exclud
 ```
 
 - Always run dbt from `dbt/`: it writes `target/` and `logs/` to the current folder, and only `dbt/target/` and `dbt/logs/` are git-ignored.
-- The default `dev` target builds everything into `workspace.dbt_yunting`. The `prod` target puts staging views in `workspace.staging`, intermediate views in `workspace.intermediate`, gold models in `workspace.gold` and snapshots in `workspace.snapshots` (`generate_schema_name_for_env`); it isn't run yet. To check the mapping without writing to prod: `dbt show --target prod --inline "select '{{ ref('fct_events') }}'"`.
+- The default `dev` target builds everything into `workspace.dbt_yunting`. The `prod` target puts staging views in `workspace.staging`, intermediate views in `workspace.intermediate`, gold models in `workspace.gold` and snapshots in `workspace.snapshots` (`generate_schema_name_for_env`); the Airflow DAG runs it. To check the mapping without writing to prod: `dbt show --target prod --inline "select '{{ ref('fct_events') }}'"`.
 - `http_path` in `profiles.yml` points at this workspace's SQL warehouse; change it to use another one.
 - `not_null` on silver's `repo_id` is a warning, not an error: some ForkEvents have no repo. Gold maps them to `repo_id = -1`.
 - The `silver_schema` var points the silver source at another schema, for failure drills on a `DEEP CLONE` (for example `workspace.silver_drill.events`). Exclude `snap_repo` there: a snapshot can't be rebuilt, so a fake change would stay.
+
+### Run the pipeline with Airflow
+
+Airflow 3.4 runs locally in Docker Compose (LocalExecutor) from a custom image that adds the Databricks provider, gh-ingest, the databricks CLI and dbt. From the `airflow/` folder:
+
+```bash
+cd airflow
+cp .env.example .env          # then fill it in; it explains how to generate each value
+docker compose up airflow-init
+docker compose up -d          # UI at http://localhost:8080, login airflow / airflow
+```
+
+- The DAG `gh_lakehouse` processes one UTC day per run: download and upload the day's 24 hours with their manifests, run the Databricks Job (bronze → silver), then `dbt build --target prod` and `dbt source freshness` side by side. A task that fails for good posts to Slack.
+- New DAGs start paused: switch `gh_lakehouse` on in the UI. Past days are a backfill (UI: Trigger → Backfill, or `airflow backfill create --dag-id gh_lakehouse --from-date ... --to-date ...`), not catchup: catchup only fills days missed since the last run.
+- The Databricks Job (`gh-lakehouse-bronze-silver`: the two notebooks from the repo's `main` branch, 2 retries and a 30-minute timeout per task) is created in the UI for now; its id is `DATABRICKS_JOB_ID` in the DAG.
+- On a fresh Airflow database there is no earlier run, so switching the DAG on makes catchup run every day from `start_date` (2026-11-01) to yesterday, at about 8 minutes a day. Data already in Databricks is skipped on upload, but the downloads and runs still take that time; move `start_date` forward first if you don't need November again.
+- Downloads go to `ingestion/data/<date>/`, one folder per day, so a run uploads only its own day. Changing `ingestion/` code needs `docker compose build`; dbt models are mounted and need nothing.
+- `docs/queries/layer_counts.sql` counts rows in every layer, to compare before and after a backfill or a rerun.
+- Pause the DAG when it isn't needed: it runs daily while the containers are up, and only then.
 
 ## Project structure
 
 ```text
 gh-lakehouse-platform/
 ├── Makefile                               # make test / make lint (Docker), make upload (files + manifests)
+├── airflow/                               # the daily pipeline on Airflow 3 (Docker Compose, LocalExecutor)
+│   ├── docker-compose.yaml                # official file trimmed to one laptop; UI on localhost only
+│   ├── Dockerfile                         # + Databricks provider, databricks CLI, gh-ingest and dbt venvs
+│   ├── Dockerfile.dockerignore            # sends only the files the image installs
+│   ├── .env.example                       # the variables .env needs
+│   ├── dags/gh_lakehouse.py               # download_upload → bronze_silver → dbt build + freshness
+│   └── plugins/gh_lakehouse_alerts.py     # Slack alert on task failure, shared by DAGs
 ├── .pre-commit-config.yaml                # ruff + whitespace hooks on every commit
 ├── databricks/                            # notebooks, synced to Databricks through a Git folder
 │   ├── 01_bronze_autoloader.py            # Auto Loader: raw volume → workspace.bronze.events
@@ -118,7 +145,9 @@ gh-lakehouse-platform/
 │   ├── adr/                               # architecture decision records
 │   │   ├── 0001-bronze-payload.md
 │   │   ├── 0002-silver-clustering.md
-│   │   └── 0003-scd2-from-events.md
+│   │   ├── 0003-scd2-from-events.md
+│   │   └── 0004-dbt-in-airflow.md
+│   ├── queries/layer_counts.sql           # row counts in every layer
 │   └── bq-hive-to-databricks.md           # BigQuery / Hive → Databricks mapping
 └── ingestion/                             # GH Archive ingestion package (gh_ingest)
     ├── Dockerfile
@@ -150,6 +179,12 @@ gh-lakehouse-platform/
 - **Unknown member instead of NULL keys** — Some ForkEvents have no repo. Gold facts use `repo_id = -1`, and `dim_repo` has a matching `-1` / "Unknown" row, so fact keys are never NULL and always join (Kimball). Not warn-only, because a NULL key drops events from inner joins; not a quarantine table, because these are real forks and moving them out would undercount.
 - **SCD Type 2 from events, not snapshots** — Every event keeps the name it had, so `dim_repo` and `dim_actor` compute each name's validity period from the events (gaps and islands), rebuildable at any time. A dbt snapshot, run once, kept one row per repo and missed every earlier name. See [ADR 0003](docs/adr/0003-scd2-from-events.md).
 - **Schemas per environment** — `generate_schema_name_for_env`: on dev everything goes to the developer's schema; on prod each folder goes to its own schema (`staging`, `intermediate`, `gold`, `snapshots`) instead of dbt's default `gold_staging`-style names.
+- **A full-day data interval, set explicitly** — In Airflow 3 a plain `@daily` is a `CronTriggerTimetable` whose data interval has length 0 (`data_interval_start` = `data_interval_end`), so "download the interval's hours" would download nothing. The DAG uses `CronDataIntervalTimetable("@daily", timezone="UTC")`: each run covers `[day 00:00, next day 00:00)`, and gh-ingest gets `--end` one hour before the interval's end because its end is inclusive. `airflow tasks render` showed `T00` to `T23` before anything ran.
+- **One image, three environments** — The Databricks provider goes into Airflow's own environment (pinned, with `apache-airflow` pinned too so pip can't move it); gh-ingest and dbt get their own venvs built from their `uv.lock`, so their pins never mix with Airflow's and match the laptop. Where dbt runs, and what running on a laptop means: [ADR 0004](docs/adr/0004-dbt-in-airflow.md).
+- **Retries sized to the failure** — `download_upload` retries 3 times 30 minutes apart, to wait up to 1.5 hours for GH Archive's last hours (a 404 exits 1; downloaded and uploaded files are skipped on retry). The backfill needed it twice, for a dropped upload connection. The Databricks tasks retry for the one-time stream stop on a new column; `dbt_build` retries once.
+- **A rerun really reruns** — `DatabricksRunNowOperator` defaults to `durable`, which reconnects to the earlier job run on a later try; after clearing a run, that run had already succeeded, so the job was skipped and nothing was reloaded. `durable=False` starts a new job run every time, which is safe because bronze and silver are idempotent.
+- **Alerts that can't fail silently** — The Slack callback raises if Slack doesn't answer 2xx and logs a warning when no webhook is set, so a lost alert shows in the task log. It lives in `plugins/`: importing it from another DAG file would define that DAG twice.
+- **One copy of each secret** — `.env` holds the Databricks host and token once; `docker-compose.yaml` builds the Airflow connection from them, with the token in the password field, as the Databricks provider asks (it warns when the token sits in the connection's extra). The image's build context sends only allow-listed files, so `.env` never reaches it.
 - **Every layer reconciles with the one before** — Three singular tests: manifest vs bronze per file (bronze keeps the raw duplicates, so it matches the files), bronze vs silver by id (missing, extra and duplicate ids, so a missing and an extra row can't cancel out, and a failure names the id), and silver vs `fct_events` per day. A manifest without bronze rows fails rather than warns: in the schedule dbt runs after the bronze job, so it means a file was missed.
 - **Contracts on gold** — All four gold models enforce a contract (every column's type) with `not_null` on keys and a `check` that writes the daily grain into the table (`stars + forks > 0`). Databricks enforces `not_null` and `check` on every write, MERGEs included; `primary_key` / `foreign_key` are informational and `unique` can't be declared, so uniqueness stays a test. dbt builds the table first and adds constraints with `ALTER`, so a violation leaves the table behind. The incremental models use `on_schema_change='fail'`, which contracts require (`fail` or `append_new_columns`).
 - **Freshness by load time, rescued data as a warning** — Silver's freshness uses `_silver_loaded_at` (warn after 26 hours, error after 50, for a daily schedule); `created_at` would measure event time, not arrival. A custom generic test warns when bronze's `_rescued_data` has values: the upstream format changed, but nothing was lost.
@@ -172,8 +207,9 @@ gh-lakehouse-platform/
 - dbt staging: silver and bronze declared as sources, with tests on silver (unique / not_null `event_id`, accepted `event_type` values, `repo_id` not_null as a warning), and a `stg_events` view with payload fields pulled out (`branch` normalised from two `ref` formats). `dbt build`: PASS=6 WARN=1 ERROR=0.
 - dbt gold: incremental `fct_events` (693,212 rows) and `fct_repo_daily_activity`, SCD Type 2 `dim_repo` and `dim_actor`, and the `snap_repo` snapshot experiment. Both incremental models matched a `--full-refresh` rebuild exactly (`EXCEPT ALL` both ways: 0 rows), took two late hours dated 12 days before the newest event without losing a row, and recomputed a whole day when a new hour landed on it (10-19 stars 885 → 1,084, not 199). Every event joins exactly one dim row with its own name. `dbt build`: PASS=23 WARN=1 ERROR=0, including a unit test for names that change back.
 - Data quality: `stg_manifest` and three reconciliation tests (source files → bronze → silver → gold), enforced contracts on the four gold models (a NULL key and a row with no star or fork were both rejected by Databricks on insert), a warning on bronze's `_rescued_data`, and source freshness on silver. A failure drill on a copy of silver: a renamed column failed `stg_events` itself, a `FakeEvent` and a duplicate id were each caught by two tests; every time, all downstream models were skipped and gold was untouched. `dbt build`: PASS=31 WARN=1 ERROR=0.
+- Scheduled pipeline on Airflow: a daily DAG (download and upload → Databricks Job → dbt in prod) with Slack alerts. The first run built prod from scratch; a backfill then loaded November 1–26: 624 hourly files and 4,611,571 events (5,304,783 in total with the 14 October hours) in both silver and `gold.fct_events`, every file matching its manifest and every day matching between silver and gold, about 8 minutes per day. A cleared and rerun day reran every task and changed no row count in any layer.
 
-### Phase 2 lessons (so far)
+### Phase 2 lessons
 
 - **Event time is not load order.** A watermark on `created_at` silently drops backfilled hours; a load timestamp doesn't.
 - **dbt config is fixed at parse time.** `run_query` results can't reach `config()`; anything that depends on the data belongs in the select.
@@ -183,6 +219,10 @@ gh-lakehouse-platform/
 - **Compare ids, not counts.** Equal counts can hide one missing and one extra row; an id comparison catches both and names the row.
 - **Break it on purpose to see what catches it.** In the drill, a renamed column was caught by the staging SQL, not by a test or a contract, and each injected row was caught twice. `dbt build` skipped everything downstream, so gold never saw the bad data.
 - **Contracts and constraints check different things than tests.** Constraints block a bad write (on Databricks only `not_null` and `check`); tests find bad rows after the fact and can warn instead of fail.
+- **Defaults change between major versions.** Airflow 3's `@daily` has a zero-length data interval, where Airflow 2's covered the day; the plan, written with Airflow 2 in mind, assumed the old behaviour. Rendering the template before running caught it.
+- **Catchup is not backfill.** Moving `start_date` back with `catchup=True` created no runs: the scheduler only moves forward from its next run. Days before the first run need a backfill.
+- **"Green" doesn't mean "ran".** A cleared run's Databricks task finished in 0 seconds because the operator reused the earlier job run. Checking the job's run list showed nothing had been reloaded.
+- **Check what the other side answered.** The first Slack callback ignored the response, so a rejected webhook would have looked the same as a delivered one.
 
 ### Phase 1 lessons
 
@@ -198,12 +238,12 @@ gh-lakehouse-platform/
 
 - [ ] Retry with backoff on network errors and 5xx responses
 - [ ] Check uploaded files against their manifest (`bytes`, `sha256` are recorded but not compared yet), and gzip integrity before treating a download as complete
-- [ ] Scheduled bronze and silver jobs with automatic retries (a new upstream column stops each stream once)
-- [ ] `make upload`: upload only the requested range instead of every file in `ingestion/data/`
-- [ ] Re-check silver's clustering and file pruning once it holds full days of data; consider `event_type` / `repo_id` or `CLUSTER BY AUTO` once gold's queries are known
-- [ ] Send dbt warnings (`_rescued_data`, silver's `repo_id`) and freshness errors somewhere people look; today they only appear in dbt's output
+- [ ] One script for download and upload, shared by `make upload` and the DAG (the upload loops exist twice today; `make upload` still sends every file in `ingestion/data/`), and `cwd` instead of `cd` for the dbt tasks
+- [ ] Re-check silver's clustering and file pruning now that it holds 26 full days plus 14 October hours (5.3 million rows); consider `event_type` / `repo_id` or `CLUSTER BY AUTO` once gold's queries are known
+- [ ] Send dbt warnings (`_rescued_data`, silver's `repo_id`) somewhere people look: a `warn` test exits 0, so Airflow never alerts. Silver's `repo_id` warning went from 2 to 77 over November and nobody was told
 - [ ] The `bronze` / `silver` schemas, the raw volume and the manifest volume were created by hand (the notebooks only create their state volumes); manage them with Terraform in Phase 3
-- [ ] Run the `prod` target (staging / intermediate / gold / snapshots schemas) from a scheduler; `snap_repo`'s history starts over there
+- [ ] Move the schedule off the laptop (Stage 4: ingestion as a Lambda writing to S3, Airflow on MWAA, or the Databricks Job's own schedule); it stops whenever the laptop is off
+- [ ] Manage the Databricks Job in code (Asset Bundles, Phase 3); it was built in the UI
 - [ ] `dim_repo` / `dim_actor` re-read all of `fct_events` each run; recompute only ids with new events once that gets slow
 - [ ] `fct_repo_daily_activity` covers stars and forks only; adding measures (pushes, PRs) needs a `--full-refresh`
 - [ ] CI pipeline (Phase 3)
