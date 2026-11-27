@@ -1,0 +1,12 @@
+# Ignore file for airflow/Dockerfile only (BuildKit reads <Dockerfile>.dockerignore before
+# the context's .dockerignore). The context is the repo root, so paths are relative to it.
+# Send only the files the image installs: secrets (.env), downloaded data and local venvs
+# never reach the build.
+*
+!ingestion/pyproject.toml
+!ingestion/uv.lock
+!ingestion/README.md
+!ingestion/src/
+!dbt/pyproject.toml
+!dbt/uv.lock
+**/__pycache__
