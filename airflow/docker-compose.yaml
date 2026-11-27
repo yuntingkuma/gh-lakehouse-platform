@@ -68,8 +68,10 @@ x-airflow-common:
     AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:-airflow_jwt_secret}
     AIRFLOW__API_AUTH__JWT_ISSUER: ${AIRFLOW__API_AUTH__JWT_ISSUER:-airflow}
     # task 2's Databricks connection, built from the same host and token as tasks 1 and 3,
-    # so a new token only goes into .env once (tokens are dapi + alphanumerics: no URL encoding)
-    AIRFLOW_CONN_DATABRICKS_DEFAULT: databricks://@${DATABRICKS_HOST}?token=${DATABRICKS_TOKEN}
+    # so a new token only goes into .env once (tokens are dapi + alphanumerics: no URL encoding).
+    # The token is the password (empty login), as the provider asks: in the extra (?token=),
+    # it warns on every task to move it to the password field.
+    AIRFLOW_CONN_DATABRICKS_DEFAULT: databricks://:${DATABRICKS_TOKEN}@${DATABRICKS_HOST}
     # yamllint disable rule:line-length
     # Use simple http server on scheduler for health checks
     # See https://airflow.apache.org/docs/apache-airflow/stable/administration-and-deployment/logging-monitoring/check-health.html#scheduler-health-check-server

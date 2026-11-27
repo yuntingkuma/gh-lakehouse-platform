@@ -52,8 +52,11 @@ exit $status
 with DAG(
     "gh_lakehouse",
     schedule=CronDataIntervalTimetable("@daily", timezone="UTC"),
-    start_date=datetime(2026, 11, 20),
-    catchup=False,
+    # The first day loaded. catchup fills the days missed since the last run, e.g. while
+    # the laptop was off; on a fresh Airflow database there is no last run, so it runs
+    # every day from start_date (~8 min each). Past days before the first run: backfill.
+    start_date=datetime(2026, 11, 1),
+    catchup=True,
     max_active_runs=1,
     default_args={"on_failure_callback": notify_slack},
     tags=["gh-lakehouse"],
@@ -72,6 +75,10 @@ with DAG(
     bronze_silver = DatabricksRunNowOperator(
         task_id="bronze_silver",
         job_id=DATABRICKS_JOB_ID,
+        # Always start a new job run, also when a run is cleared to reprocess its day:
+        # durable (the default) would find the earlier run succeeded and skip the job.
+        # Bronze and silver are idempotent, and the job queues extra runs (max 1 at a time).
+        durable=False,
     )
 
     dbt_build = BashOperator(
