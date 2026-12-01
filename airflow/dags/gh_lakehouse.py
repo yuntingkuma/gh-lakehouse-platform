@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 
 from airflow.providers.databricks.operators.databricks import DatabricksRunNowOperator
 from airflow.providers.standard.operators.bash import BashOperator
-from airflow.sdk import DAG
+from airflow.sdk import DAG, Param
 from airflow.timetables.interval import CronDataIntervalTimetable
 from gh_lakehouse_alerts import notify_slack
 
@@ -60,6 +60,12 @@ with DAG(
     max_active_runs=1,
     default_args={"on_failure_callback": notify_slack},
     tags=["gh-lakehouse"],
+    params={
+        # Defaults keep the daily runs on prod and the real silver. A failure drill
+        # triggers by hand with dev and a copy of silver (see docs/postmortems/).
+        "dbt_target": Param("prod", enum=["prod", "dev"]),
+        "silver_schema": Param("silver", type="string", pattern=r"^[a-z_][a-z0-9_]*$"),
+    },
 ) as dag:
     # GH Archive publishes the last hours of a day late: a 404 fails the task, and
     # 3 retries 30 minutes apart wait up to 1.5 hours for them. Files already
@@ -83,7 +89,9 @@ with DAG(
 
     dbt_build = BashOperator(
         task_id="dbt_build",
-        bash_command=f"{DBT} build --target prod",
+        bash_command=DBT
+        + " build --target {{ params.dbt_target }}"
+        + " --vars '{silver_schema: {{ params.silver_schema }}}'",
         env=dbt_env("build"),
         append_env=True,
         # a dropped warehouse connection; the models are idempotent (incremental merges,
@@ -93,7 +101,9 @@ with DAG(
 
     dbt_source_freshness = BashOperator(
         task_id="dbt_source_freshness",
-        bash_command=f"{DBT} source freshness --target prod",
+        bash_command=DBT
+        + " source freshness --target {{ params.dbt_target }}"
+        + " --vars '{silver_schema: {{ params.silver_schema }}}'",
         env=dbt_env("freshness"),
         append_env=True,
     )
