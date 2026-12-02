@@ -9,20 +9,17 @@
 
 SOURCE = "workspace.bronze.events"
 TARGET = "workspace.silver.events"
-# Silver's stream state lives under silver, apart from bronze's, so it can be
-# reset on its own without making bronze re-read every raw file
+# apart from bronze's state, so silver can be reset without bronze re-reading the files
 STATE = "/Volumes/workspace/silver/stream_state/events"
 CHECKPOINT = f"{STATE}/checkpoint"
 
 # COMMAND ----------
 
-# Idempotent: both do nothing if they already exist
 spark.sql(
     "CREATE VOLUME IF NOT EXISTS workspace.silver.stream_state "
     "COMMENT 'Structured Streaming checkpoints for silver'"
 )
 
-# An explicit schema keeps silver strict: a new bronze column can't slip in
 spark.sql(f"""
     CREATE TABLE IF NOT EXISTS {TARGET} (
         event_id             STRING,
@@ -40,9 +37,7 @@ spark.sql(f"""
     )
     CLUSTER BY (event_date)
 """)
-# Tables created before this column existed get it here. Databricks has no
-# ADD COLUMN IF NOT EXISTS, so check first to keep the notebook re-runnable.
-# Rows written before it keep NULL.
+# no ADD COLUMN IF NOT EXISTS in Databricks
 if "_silver_loaded_at" not in spark.table(TARGET).columns:
     spark.sql(f"ALTER TABLE {TARGET} ADD COLUMN _silver_loaded_at TIMESTAMP")
 
@@ -51,30 +46,17 @@ if "_silver_loaded_at" not in spark.table(TARGET).columns:
 
 
 def upsert_to_silver(batch_df, batch_id):
-    """Type, deduplicate and insert one micro-batch of bronze rows into silver.
-
-    Safe to run more than once for the same batch: the MERGE only inserts
-    event_ids that silver doesn't have yet.
-    """
-    # Skip empty micro-batches so the MERGE doesn't commit an empty version
+    """Type, deduplicate and insert one micro-batch; safe to replay."""
     if batch_df.isEmpty():
         return
 
-    # The function may not run where it was defined; use the batch's own session
     session = batch_df.sparkSession
     batch_df.createOrReplaceTempView("bronze_batch")
 
-    # 1. Typed columns, listed one by one so a new bronze column never reaches silver.
-    #    event_date comes from the UTC string itself: date(created_at) would use the
-    #    session time zone, give a different date for the same event in a non-UTC
-    #    session, and break the event_date condition in the MERGE below.
-    # 2. Duplicates inside the batch (the raw files hold some byte-identical events);
-    #    duplicates across batches are handled by the MERGE. Copies from the same file
-    #    share one _ingest_loaded_at, so the ORDER BY is a tie today; that's fine
-    #    while the copies are byte-identical, and picks the latest load otherwise.
-    # 3. _silver_loaded_at is when the row reached silver; dbt reads only rows newer
-    #    than what it already has. current_timestamp() is evaluated once per query,
-    #    so a whole batch shares one value and lands in one commit.
+    # event_date from the UTC string: date(created_at) depends on the session time zone.
+    # QUALIFY drops duplicates within the batch (the raw files contain some); the MERGE
+    # handles duplicates across batches. current_timestamp() is evaluated once per
+    # query, so a batch shares one _silver_loaded_at, which dbt uses as its watermark.
     session.sql("""
         SELECT
             id                                  AS event_id,
@@ -93,9 +75,7 @@ def upsert_to_silver(batch_df, batch_id):
         QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY _ingest_loaded_at DESC) = 1
     """).createOrReplaceTempView("updates")
 
-    # 4. Insert-only: events never change, so an existing event_id is left alone.
-    #    The event_date condition lets the MERGE skip dates not in this batch
-    #    (ADR 0002); it's safe because an event's date comes from its own created_at.
+    # insert-only: events never change. event_date prunes other dates (ADR 0002)
     session.sql(f"""
         MERGE INTO {TARGET} AS t
         USING updates AS s
@@ -106,8 +86,7 @@ def upsert_to_silver(batch_df, batch_id):
 
 # COMMAND ----------
 
-# No mergeSchema: silver's schema only changes on purpose (ALTER TABLE), and the
-# writes happen in the MERGE above, not in writeStream
+# no mergeSchema: silver's schema only changes with an explicit ALTER TABLE
 (
     spark.readStream.table(SOURCE)
     .writeStream.foreachBatch(upsert_to_silver)

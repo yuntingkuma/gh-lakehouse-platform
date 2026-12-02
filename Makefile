@@ -15,12 +15,8 @@ lint: build
 	docker run --rm $(IMAGE_NAME) ruff check .
 	docker run --rm $(IMAGE_NAME) ruff format --check .
 
-# Download START..END (inclusive) with gh-ingest, then upload every .json.gz in
-# DATA_DIR to the raw volume and every manifest to the manifest volume. Manifests
-# are always overwritten: they are small and the same file gives the same content.
-# Missing hours (404) don't stop the upload, but the target still fails at the end
-# so the gap isn't hidden. The Databricks profile comes from the CLI's own config
-# (or DATABRICKS_CONFIG_PROFILE), not from here.
+# Download START..END (inclusive) and upload the files and their manifests.
+# Missing hours (404) don't stop the upload, but the target still fails at the end.
 upload:
 	@test -n "$(START)" || { echo "usage: make upload START=2026-10-01T00 [END=2026-10-01T23]"; exit 2; }
 	@status=0; \

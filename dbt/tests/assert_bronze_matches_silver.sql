@@ -1,6 +1,5 @@
--- Silver holds exactly one row for every distinct event id in bronze: none lost in
--- the streaming MERGE, none invented, none duplicated. Ids are compared, not just
--- counts, so one missing and one extra row can't cancel out.
+-- One silver row per distinct bronze event id. Ids, not counts, so a missing row
+-- and an extra one can't cancel out.
 with bronze_ids as (
     select distinct id as event_id
     from {{ source('bronze', 'events') }}

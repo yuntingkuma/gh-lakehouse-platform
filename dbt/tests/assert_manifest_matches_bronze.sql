@@ -1,6 +1,5 @@
--- Every manifest's record count equals the bronze rows loaded from that file, and
--- every bronze file has a manifest. Bronze is compared, not silver: it keeps the raw
--- files' duplicates, so its count per file is the file's own count.
+-- Each manifest's record count equals the bronze rows from that file, and every bronze
+-- file has a manifest. Bronze, not silver: it keeps the raw files' duplicates.
 with manifest as (
     select file, records
     from {{ ref('stg_manifest') }}

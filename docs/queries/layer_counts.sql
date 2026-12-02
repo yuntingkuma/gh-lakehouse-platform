@@ -1,5 +1,4 @@
--- Row counts per layer, from the source files to gold (prod). Run before and after a
--- backfill or a cleared rerun: an idempotent rerun must leave every number unchanged.
+-- Row counts per layer (prod). A rerun must leave every number unchanged.
 SELECT
   (SELECT count(*) FROM read_files('/Volumes/workspace/bronze/gharchive_manifest/',
      format => 'json', schema => 'file STRING'))                  AS manifests,

@@ -3,7 +3,7 @@ version: 2
 sources:
   - name: silver
     database: workspace
-    # var for failure drills against a copy: --vars '{silver_schema: silver_drill}'
+    # failure drills: --vars '{silver_schema: silver_drill}'
     schema: "{{ var('silver_schema', 'silver') }}"
     tables:
       - name: events
