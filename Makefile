@@ -19,14 +19,6 @@ lint: build
 # Missing hours (404) don't stop the upload, but the target still fails at the end.
 upload:
 	@test -n "$(START)" || { echo "usage: make upload START=2026-10-01T00 [END=2026-10-01T23]"; exit 2; }
-	@status=0; \
-	uv run --directory ingestion gh-ingest --start $(START) $(if $(END),--end $(END)) --dest $(CURDIR)/$(DATA_DIR) || status=$$?; \
-	for f in $(DATA_DIR)/*.json.gz; do \
-		[ -e "$$f" ] || continue; \
-		databricks fs cp "$$f" $(VOLUME)/ || exit $$?; \
-	done; \
-	for m in $(DATA_DIR)/*.manifest.json; do \
-		[ -e "$$m" ] || continue; \
-		databricks fs cp --overwrite "$$m" $(MANIFESTS)/ || exit $$?; \
-	done; \
-	exit $$status
+	@RAW_VOLUME=$(VOLUME) MANIFEST_VOLUME=$(MANIFESTS) \
+	uv run --directory ingestion bash $(CURDIR)/scripts/download_upload.sh \
+		$(START) $(or $(END),$(START)) $(CURDIR)/$(DATA_DIR)

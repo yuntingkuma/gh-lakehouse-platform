@@ -15,6 +15,7 @@ MANIFEST_VOLUME = "dbfs:/Volumes/workspace/bronze/gharchive_manifest"
 GH_INGEST = "/home/airflow/venvs/ingest/bin/gh-ingest"
 DATA_DIR = "/opt/airflow/gharchive"
 DBT_DIR = "/opt/airflow/dbt"
+SCRIPT = "/opt/airflow/scripts/download_upload.sh"
 DBT_BIN = "/home/airflow/venvs/dbt/bin/dbt"
 DBT_ARGS = (
     " --target {{ params.dbt_target }}"
@@ -39,24 +40,15 @@ def dbt_task(task_id, command, **kwargs):
 
 
 # gh-ingest's --end is inclusive, hence minus one hour
-DOWNLOAD_UPLOAD = r"""
-day="{{ data_interval_start.strftime('%Y-%m-%d') }}"
-dest="{{ params.data_dir }}/$day"
-status=0
-{{ params.gh_ingest }} \
-    --start "{{ data_interval_start.strftime('%Y-%m-%dT%H') }}" \
-    --end "{{ data_interval_end.subtract(hours=1).strftime('%Y-%m-%dT%H') }}" \
-    --dest "$dest" || status=$?
-for f in "$dest"/*.json.gz; do
-    [ -e "$f" ] || continue
-    databricks fs cp "$f" {{ params.raw_volume }}/ || exit $?
-done
-for m in "$dest"/*.manifest.json; do
-    [ -e "$m" ] || continue
-    databricks fs cp --overwrite "$m" {{ params.manifest_volume }}/ || exit $?
-done
-exit $status
-"""
+DOWNLOAD_UPLOAD = (
+    "bash "
+    + SCRIPT
+    + " {{ data_interval_start.strftime('%Y-%m-%dT%H') }}"
+    + " {{ data_interval_end.subtract(hours=1).strftime('%Y-%m-%dT%H') }}"
+    + " "
+    + DATA_DIR
+    + "/{{ data_interval_start.strftime('%Y-%m-%d') }}"
+)
 
 with DAG(
     "gh_lakehouse",
@@ -76,12 +68,12 @@ with DAG(
     download_upload = BashOperator(
         task_id="download_upload",
         bash_command=DOWNLOAD_UPLOAD,
-        params={
-            "gh_ingest": GH_INGEST,
-            "data_dir": DATA_DIR,
-            "raw_volume": RAW_VOLUME,
-            "manifest_volume": MANIFEST_VOLUME,
+        env={
+            "GH_INGEST": GH_INGEST,
+            "RAW_VOLUME": RAW_VOLUME,
+            "MANIFEST_VOLUME": MANIFEST_VOLUME,
         },
+        append_env=True,
         # the last hours of a day are published late: wait up to 1.5 h for them
         retries=3,
         retry_delay=timedelta(minutes=30),
