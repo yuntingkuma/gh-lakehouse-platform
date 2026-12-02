@@ -8,12 +8,22 @@ A data platform that ingests GitHub's public event stream from [GH Archive](http
 
 ```mermaid
 flowchart LR
-    GHA["GH Archive<br/>one .json.gz per hour"] -->|"gh-ingest<br/>+ manifest per file"| VOL[("Volumes<br/>raw · manifest")]
-    VOL -->|Auto Loader| B[("bronze.events<br/>as delivered")]
-    B -->|"streaming MERGE<br/>dedup, typed"| S[("silver.events<br/>one row per event")]
-    S -->|dbt| G[("gold<br/>facts · SCD2 dims")]
-    AF{{"Airflow, daily"}} -.->|download_upload| GHA
-    AF -.->|bronze_silver| B
+    GHA["GH Archive<br/>one .json.gz per hour"]
+    subgraph DBX["Databricks"]
+        RAW[("raw volume")]
+        MAN[("manifest volume")]
+        B[("bronze.events<br/>as delivered")]
+        S[("silver.events<br/>one row per event")]
+        G[("gold<br/>facts · SCD2 dims")]
+    end
+    GHA -->|"gh-ingest + databricks fs cp"| RAW
+    GHA -->|"manifest per file"| MAN
+    RAW -->|Auto Loader| B
+    B -->|"streaming MERGE<br/>dedup, typed"| S
+    S -->|dbt| G
+    MAN -.->|"dbt test: counts per file"| B
+    AF{{"Airflow, daily"}} -.->|download_upload| RAW
+    AF -.->|"bronze_silver (Job: both notebooks)"| S
     AF -.->|"dbt build"| G
     AF -.->|on failure| SL[Slack]
 ```
