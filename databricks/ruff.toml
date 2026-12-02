@@ -1,8 +1,4 @@
-# Ruff settings for the Databricks notebooks in this folder.
-
-# Reuse the same rules as ingestion (E, F, I, UP, B, RUF, FURB, line length 88)
 extend = "../ingestion/pyproject.toml"
 
-# Names Databricks injects into every notebook, so ruff doesn't report them as
-# undefined (F821)
+# injected by Databricks into every notebook
 builtins = ["spark", "dbutils", "display"]

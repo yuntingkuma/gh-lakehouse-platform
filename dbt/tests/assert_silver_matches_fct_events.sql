@@ -1,5 +1,4 @@
--- Every day has as many rows in fct_events as in silver. fct_events (one row per
--- event) is compared, not fct_repo_daily_activity, which only counts stars and forks.
+-- Every day has as many rows in fct_events as in silver.
 with silver as (
     select event_date, count(*) as n
     from {{ source('silver', 'events') }}

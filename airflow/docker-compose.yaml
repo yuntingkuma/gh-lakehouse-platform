@@ -16,9 +16,8 @@
 # under the License.
 #
 
-# Based on the official Airflow 3.4.0 docker-compose.yaml, changed for one laptop:
-# LocalExecutor instead of CeleryExecutor, so redis, airflow-worker and flower are removed
-# (tasks run inside the scheduler); example DAGs are off; the UI listens on localhost only.
+# Based on the official Airflow 3.4.0 docker-compose.yaml: LocalExecutor (no redis,
+# worker or flower), a custom image, example DAGs off, UI on localhost only.
 #
 # WARNING: This configuration is for local development. Do not use it in a production deployment.
 #
@@ -48,8 +47,7 @@
 ---
 x-airflow-common:
   &airflow-common
-  # Custom image (airflow/Dockerfile): adds the Databricks provider, gh-ingest, the databricks
-  # CLI and dbt. The context is the repo root so the image can install ingestion/ and dbt/.
+  # repo root as context, so the image can install ingestion/ and dbt/
   build:
     context: ..
     dockerfile: airflow/Dockerfile
@@ -67,10 +65,7 @@ x-airflow-common:
     AIRFLOW__CORE__EXECUTION_API_SERVER_URL: 'http://airflow-apiserver:8080/execution/'
     AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:-airflow_jwt_secret}
     AIRFLOW__API_AUTH__JWT_ISSUER: ${AIRFLOW__API_AUTH__JWT_ISSUER:-airflow}
-    # task 2's Databricks connection, built from the same host and token as tasks 1 and 3,
-    # so a new token only goes into .env once (tokens are dapi + alphanumerics: no URL encoding).
-    # The token is the password (empty login), as the provider asks: in the extra (?token=),
-    # it warns on every task to move it to the password field.
+    # token as the password, as the provider recommends; dapi tokens need no URL encoding
     AIRFLOW_CONN_DATABRICKS_DEFAULT: databricks://:${DATABRICKS_TOKEN}@${DATABRICKS_HOST}
     # yamllint disable rule:line-length
     # Use simple http server on scheduler for health checks
@@ -87,10 +82,8 @@ x-airflow-common:
     - ${AIRFLOW_PROJ_DIR:-.}/logs:/opt/airflow/logs
     - ${AIRFLOW_PROJ_DIR:-.}/config:/opt/airflow/config
     - ${AIRFLOW_PROJ_DIR:-.}/plugins:/opt/airflow/plugins
-    # the dbt project, live: model changes don't need an image rebuild
     - ${AIRFLOW_PROJ_DIR:-.}/../dbt:/opt/airflow/dbt
-    # where task 1 downloads GH Archive files: one subfolder per day, so a run uploads
-    # only its own day (make upload sends every file in ingestion/data/)
+    - ${AIRFLOW_PROJ_DIR:-.}/../scripts:/opt/airflow/scripts
     - ${AIRFLOW_PROJ_DIR:-.}/../ingestion/data:/opt/airflow/gharchive
   user: "${AIRFLOW_UID:-50000}:0"
   depends_on:
@@ -118,7 +111,7 @@ services:
     <<: *airflow-common
     command: api-server
     ports:
-      # localhost only: the default login is airflow / airflow, and the containers hold the Databricks token
+      # localhost only: default login, and the containers hold the Databricks token
       - "127.0.0.1:8080:8080"
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]

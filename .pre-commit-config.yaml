@@ -1,7 +1,4 @@
 repos:
-  # -----------------------------------------------------------------
-  # Repo 1: ruff-pre-commit
-  # -----------------------------------------------------------------
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.1
     hooks:
@@ -9,9 +6,6 @@ repos:
         args: [ --fix ]
       - id: ruff-format
 
-  # -----------------------------------------------------------------
-  # Repo 2: pre-commit-hooks
-  # -----------------------------------------------------------------
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:

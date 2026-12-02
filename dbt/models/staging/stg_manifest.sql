@@ -1,7 +1,4 @@
--- One row per GH Archive file, from the manifests gh-ingest writes next to each
--- download (CP9a). A dbt source can't point at files, so this view reads them.
--- The schema is given explicitly so types don't depend on inference (hour would
--- otherwise come back as a string).
+-- One row per GH Archive file. A dbt source can't point at files, so this view reads them.
 select
     file,
     to_timestamp(hour)  as hour,
