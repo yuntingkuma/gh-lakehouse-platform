@@ -36,7 +36,7 @@ flowchart LR
 | Size | about 0.12 GB of compressed JSON per day; 78,649 to 795,180 events per day (average 167,918) |
 | Daily run | about 4–6 minutes, end to end |
 | Tests | 39 pytest · 23 dbt data tests (2 warn-only) · 1 dbt unit test · contracts on the 4 gold models |
-| Reconciliation | every file matches its manifest; bronze and silver match by event id; silver and `gold.fct_events` match per day |
+| Reconciliation | every file matches its manifest; bronze and silver match by event id and date; silver and `gold.fct_events` match per day |
 | Failure drill | an upstream event type rename was stopped before gold, with one Slack alert ([postmortem](docs/postmortems/2026-12-01-upstream-event-type-drill.md)) |
 
 ## Roadmap
@@ -158,7 +158,7 @@ gh-lakehouse-platform/
 │   ├── snapshots/snap_repo.yml            # snapshot experiment for ADR 0003
 │   └── tests/                             # reconciliation, grain, one current period; generic/always_null
 ├── docs/
-│   ├── adr/                               # architecture decision records 0001–0004
+│   ├── adr/                               # architecture decision records 0001–0005
 │   ├── postmortems/                       # failure drills
 │   └── queries/layer_counts.sql
 ├── scripts/download_upload.sh             # download + upload, used by make upload and the DAG
@@ -181,7 +181,8 @@ The bigger ones have their own write-up in [docs/adr](docs/adr).
 ### Bronze and silver
 
 - Bronze stores `payload` as VARIANT, so a new payload field can't stop the stream ([ADR 0001](docs/adr/0001-bronze-payload.md)).
-- Silver deduplicates each micro-batch and MERGEs insert-only, so replaying bronze inserts nothing.
+- An event is `event_id` plus `event_date`. GH Archive reuses ids on other days: the first 78 showed up in December, with ids from October ([ADR 0005](docs/adr/0005-event-key.md)).
+- Silver deduplicates each micro-batch on that key and MERGEs insert-only, so replaying bronze inserts nothing.
 - `event_date` comes from the UTC string, not `date(created_at)`, which follows the session time zone ([ADR 0002](docs/adr/0002-silver-clustering.md)).
 
 ### dbt
@@ -191,7 +192,7 @@ The bigger ones have their own write-up in [docs/adr](docs/adr).
 - Events without a repo get `repo_id = -1`, with a matching Unknown row in `dim_repo`, so fact keys are never NULL.
 - `dim_repo` and `dim_actor` are SCD Type 2 built from the events. A snapshot would only see the state at the time it ran ([ADR 0003](docs/adr/0003-scd2-from-events.md)).
 - Gold models have enforced contracts. Databricks can't enforce `unique`, so that stays a test.
-- Three tests reconcile the layers: manifest vs bronze per file, bronze vs silver by event id in both directions, silver vs `fct_events` per day.
+- Three tests reconcile the layers: manifest vs bronze per file, bronze vs silver by event id and date in both directions, silver vs `fct_events` per day.
 
 ### Airflow
 

@@ -54,6 +54,7 @@ def upsert_to_silver(batch_df, batch_id):
     batch_df.createOrReplaceTempView("bronze_batch")
 
     # event_date from the UTC string: date(created_at) depends on the session time zone.
+    # An event is (id, event_date): GH Archive reuses ids on other days (ADR 0005).
     # QUALIFY drops duplicates within the batch (the raw files contain some); the MERGE
     # handles duplicates across batches. current_timestamp() is evaluated once per
     # query, so a batch shares one _silver_loaded_at, which dbt uses as its watermark.
@@ -72,10 +73,14 @@ def upsert_to_silver(batch_df, batch_id):
             _ingest_source_file,
             current_timestamp()                 AS _silver_loaded_at
         FROM bronze_batch
-        QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY _ingest_loaded_at DESC) = 1
+        QUALIFY ROW_NUMBER() OVER (
+            PARTITION BY id, to_date(substr(created_at, 1, 10))
+            ORDER BY _ingest_loaded_at DESC
+        ) = 1
     """).createOrReplaceTempView("updates")
 
-    # insert-only: events never change. event_date prunes other dates (ADR 0002)
+    # insert-only: events never change. (event_id, event_date) is the key (ADR 0005);
+    # event_date also prunes other dates (ADR 0002)
     session.sql(f"""
         MERGE INTO {TARGET} AS t
         USING updates AS s

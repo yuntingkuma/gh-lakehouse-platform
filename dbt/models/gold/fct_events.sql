@@ -1,7 +1,7 @@
 {{ config(
     materialized='incremental',
     incremental_strategy='merge',
-    unique_key='event_id',
+    unique_key=['event_id', 'event_date'],
     skip_matched_step=true,
     on_schema_change='fail',
     liquid_clustered_by=['event_date']

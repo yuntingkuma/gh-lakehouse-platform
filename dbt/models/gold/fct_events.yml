@@ -2,17 +2,19 @@ version: 2
 
 models:
   - name: fct_events
-    description: One row per GitHub event (grain = one event), loaded incrementally from stg_events by _silver_loaded_at.
+    description: One row per GitHub event (grain = event_id + event_date, since GH Archive reuses ids on other days; ADR 0005), loaded incrementally from stg_events by _silver_loaded_at.
     config:
       contract:
         enforced: true
+    data_tests:
+      - unique:
+          column_name: "event_id || '|' || event_date"
     columns:
       - name: event_id
         data_type: string
         constraints:
           - type: not_null
         data_tests:
-          - unique
           - not_null
       - name: event_type
         data_type: string

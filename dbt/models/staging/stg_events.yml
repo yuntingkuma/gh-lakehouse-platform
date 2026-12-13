@@ -3,10 +3,12 @@ version: 2
 models:
   - name: stg_events
     description: One row per GitHub event from silver, with commonly used payload fields pulled out.
+    data_tests:
+      - unique:
+          column_name: "event_id || '|' || event_date"
     columns:
       - name: event_id
         data_tests:
-          - unique
           - not_null
       - name: ref
         description: Raw ref. PushEvent uses the full form (refs/heads/main); CreateEvent and DeleteEvent use the bare name, for a branch or a tag.
