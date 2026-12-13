@@ -12,10 +12,12 @@ sources:
           freshness:
             warn_after: {count: 26, period: hour}
             error_after: {count: 50, period: hour}
+        data_tests:
+          - unique:
+              column_name: "event_id || '|' || event_date"
         columns:
           - name: event_id
             data_tests:
-              - unique
               - not_null
           - name: event_type
             data_tests:
