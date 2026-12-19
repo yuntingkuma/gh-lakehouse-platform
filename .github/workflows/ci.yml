@@ -39,5 +39,9 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv run --locked dbt parse --target prod --target-path /tmp/base-manifest
         working-directory: base/dbt
-      - run: uv run --locked dbt ls --select state:modified+ --state /tmp/base-manifest
+      - run: uv run --locked dbt build --target ci --select state:modified+ --defer --state /tmp/base-manifest
         working-directory: dbt
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+          DBT_CI_SCHEMA: dbt_ci_pr_${{ github.event.pull_request.number }}

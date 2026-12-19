@@ -17,3 +17,11 @@ gh_lakehouse:
       http_path: /sql/1.0/warehouses/94cf76d29398d08c
       token: "{{ env_var('DATABRICKS_TOKEN') }}"
       threads: 4
+    ci:
+      type: databricks
+      catalog: workspace
+      schema: "{{ env_var('DBT_CI_SCHEMA') }}"
+      host: "{{ env_var('DATABRICKS_HOST') }}"
+      http_path: /sql/1.0/warehouses/94cf76d29398d08c
+      token: "{{ env_var('DATABRICKS_TOKEN') }}"
+      threads: 4
