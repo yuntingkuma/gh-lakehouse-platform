@@ -24,3 +24,24 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: make test
+  dbt:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      DATABRICKS_HOST: unused
+      DATABRICKS_TOKEN: unused
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.base_ref }}
+          path: base
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv run --locked dbt parse --target prod --target-path /tmp/base-manifest
+        working-directory: base/dbt
+      - run: uv run --locked dbt build --target ci --select state:modified+ --defer --state /tmp/base-manifest
+        working-directory: dbt
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+          DBT_CI_SCHEMA: dbt_ci_pr_${{ github.event.pull_request.number }}
