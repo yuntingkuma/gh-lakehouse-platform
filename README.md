@@ -1,8 +1,10 @@
 # gh-lakehouse-platform
 
+[![CI](https://github.com/yuntingkuma/gh-lakehouse-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/yuntingkuma/gh-lakehouse-platform/actions/workflows/ci.yml)
+
 A data platform that ingests GitHub's public event stream from [GH Archive](https://www.gharchive.org/) (one JSON file per hour) and refines it into a bronze / silver / gold medallion lakehouse on Databricks. AWS and Terraform come next (see [Roadmap](#roadmap)).
 
-**Status:** v0.1. A daily Airflow DAG loads GH Archive into Databricks and builds tested dbt models in prod. November 1 to December 1, 2026 is loaded (31 days, 5.9 million events with 14 earlier October hours), and every layer from the source files to `gold.fct_events` reconciles with the one before.
+**Status:** v0.1. A daily Airflow DAG loads GH Archive into Databricks and builds tested dbt models in prod. November 1 to December 1, 2026 is loaded (31 days, 5.9 million events with 14 earlier October hours), and every layer from the source files to `gold.fct_events` reconciles with the one before. Pull requests run lint, the tests and the dbt models they change on GitHub Actions, and `main` only takes changes that pass.
 
 ## Architecture
 
@@ -37,6 +39,7 @@ flowchart LR
 | Daily run | about 4–6 minutes, end to end |
 | Tests | 39 pytest · 23 dbt data tests (2 warn-only) · 1 dbt unit test · contracts on the 4 gold models |
 | Reconciliation | every file matches its manifest; bronze and silver match by event id and date; silver and `gold.fct_events` match per day |
+| CI | lint, pytest and the changed dbt models on every pull request, in about a minute |
 | Failure drill | an upstream event type rename was stopped before gold, with one Slack alert ([postmortem](docs/postmortems/2026-12-01-upstream-event-type-drill.md)) |
 
 ## Roadmap
@@ -44,7 +47,7 @@ flowchart LR
 | Release | Scope | Status |
 |---|---|---|
 | v0.1 | Ingestion CLI · bronze and silver on Databricks · dbt gold with SCD Type 2 and data tests · daily Airflow DAG with alerts | ✅ |
-| v0.2 | CI on GitHub Actions · the Databricks Job, schemas and volumes managed with Asset Bundles and Terraform | ⬜ |
+| v0.2 | CI on GitHub Actions · the Databricks Job, schemas and volumes managed with Asset Bundles and Terraform | CI done ([ADR 0006](docs/adr/0006-ci.md)), the rest ⬜ |
 | v0.3 | AWS: S3, IAM, an hourly ingestion Lambda, Budgets, GitHub OIDC · a Terraform-built Databricks workspace on AWS with a Unity Catalog metastore | ⬜ |
 | v1.0 | Architecture docs · cost report | ⬜ |
 
@@ -106,7 +109,7 @@ uv run --env-file .env dbt build --vars '{silver_schema: silver_drill}' --exclud
 ```
 
 - Run dbt from `dbt/`: it writes `target/` and `logs/` to the current folder, and only `dbt/target/` and `dbt/logs/` are git-ignored.
-- `dev` (the default) builds everything into `workspace.dbt_yunting`. `prod` puts each folder in its own schema: `staging`, `intermediate`, `gold`, `snapshots`. The DAG runs `prod`.
+- `dev` (the default) builds everything into `workspace.dbt_yunting`. `prod` puts each folder in its own schema: `staging`, `intermediate`, `gold`, `snapshots`. The DAG runs `prod`. `ci` is for GitHub Actions and builds into the schema in `DBT_CI_SCHEMA`.
 - `http_path` in `profiles.yml` points at this workspace's SQL warehouse. Change it for another one.
 - In a drill, exclude `snap_repo`: a snapshot can't be rebuilt, so a fake change would stay in it.
 
@@ -142,6 +145,9 @@ gh-lakehouse-platform/
 │   ├── .env.example                       # the variables .env needs
 │   ├── dags/gh_lakehouse.py               # download_upload → bronze_silver → dbt build + freshness
 │   └── plugins/gh_lakehouse_alerts.py     # Slack alert on task failure
+├── .github/workflows/
+│   ├── ci.yml                             # lint, test, and dbt on the changed models
+│   └── ci-cleanup.yml                     # drops the pull request's CI schema when it closes
 ├── .pre-commit-config.yaml                # ruff + whitespace hooks
 ├── databricks/                            # notebooks, synced to Databricks through a Git folder
 │   ├── 01_bronze_autoloader.py            # Auto Loader: raw volume → workspace.bronze.events
@@ -149,8 +155,8 @@ gh-lakehouse-platform/
 │   └── ruff.toml
 ├── dbt/                                   # dbt Core project, run with uv: silver → staging → gold
 │   ├── dbt_project.yml
-│   ├── profiles.yml                       # dev / prod; host and token from env vars
-│   ├── macros/generate_schema_name.sql
+│   ├── profiles.yml                       # dev / prod / ci; host and token from env vars
+│   ├── macros/                            # generate_schema_name, drop_ci_schema
 │   ├── models/
 │   │   ├── staging/                       # sources + tests, stg_events, stg_manifest
 │   │   ├── intermediate/                  # int_repo_current, feeds snap_repo
@@ -158,7 +164,7 @@ gh-lakehouse-platform/
 │   ├── snapshots/snap_repo.yml            # snapshot experiment for ADR 0003
 │   └── tests/                             # reconciliation, grain, one current period; generic/always_null
 ├── docs/
-│   ├── adr/                               # architecture decision records 0001–0005
+│   ├── adr/                               # architecture decision records 0001–0006
 │   ├── postmortems/                       # failure drills
 │   └── queries/layer_counts.sql
 ├── scripts/download_upload.sh             # download + upload, used by make upload and the DAG
@@ -204,3 +210,13 @@ Where dbt runs, and what running on a laptop means: [ADR 0004](docs/adr/0004-dbt
 - `bronze_silver` uses `durable=False`, so a cleared run starts a new job run instead of reusing the earlier one.
 - The Slack callback raises on a non-2xx response, so a lost alert shows up in the task log.
 - The host and token are set once in `.env`; compose builds the Airflow connection from them.
+
+### CI
+
+Why dbt only builds what changed, and what CI doesn't test: [ADR 0006](docs/adr/0006-ci.md).
+
+- `lint` runs the same pre-commit hooks as a local commit, and `test` runs `make test`, so CI and my laptop use the same commands.
+- `dbt` parses `main` into a manifest and builds `state:modified+` against it with `--defer`. Models the pull request didn't touch are read from prod, and nothing is written to prod.
+- Each pull request builds into its own schema, `dbt_ci_pr_<number>`. `ci-cleanup` drops it when the pull request is closed or merged.
+- `main` needs a pull request with `lint`, `test` and `dbt` passing. Nobody can bypass it, me included.
+- CI uses its own Databricks token, separate from the one in `dbt/.env`. Pull requests from forks get no secrets, so their `dbt` job fails.
