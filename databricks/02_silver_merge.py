@@ -1,22 +1,29 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # Silver: one row per GH Archive event
-# MAGIC Streams new versions of `workspace.bronze.events` and merges them into
-# MAGIC `workspace.silver.events`: typed columns, one row per `event_id`.
+# MAGIC Streams new versions of `events` in the bronze schema and merges them into
+# MAGIC `events` in the silver schema: typed columns, one row per
+# MAGIC `(event_id, event_date)`.
 # MAGIC Re-running, a replayed batch, or a full re-read of bronze adds no duplicates.
 
 # COMMAND ----------
 
-SOURCE = "workspace.bronze.events"
-TARGET = "workspace.silver.events"
+dbutils.widgets.text("bronze_schema", "bronze")
+dbutils.widgets.text("silver_schema", "silver")
+BRONZE = f"workspace.{dbutils.widgets.get('bronze_schema')}"
+SILVER = f"workspace.{dbutils.widgets.get('silver_schema')}"
+
+SOURCE = f"{BRONZE}.events"
+TARGET = f"{SILVER}.events"
 # apart from bronze's state, so silver can be reset without bronze re-reading the files
-STATE = "/Volumes/workspace/silver/stream_state/events"
+STATE = f"/Volumes/{SILVER.replace('.', '/')}/stream_state/events"
 CHECKPOINT = f"{STATE}/checkpoint"
 
 # COMMAND ----------
 
+spark.sql(f"CREATE SCHEMA IF NOT EXISTS {SILVER}")
 spark.sql(
-    "CREATE VOLUME IF NOT EXISTS workspace.silver.stream_state "
+    f"CREATE VOLUME IF NOT EXISTS {SILVER}.stream_state "
     "COMMENT 'Structured Streaming checkpoints for silver'"
 )
 

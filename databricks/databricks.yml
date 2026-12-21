@@ -1,0 +1,22 @@
+bundle:
+  name: gh-lakehouse
+
+include:
+  - resources/*.yml
+
+variables:
+  bronze_schema:
+    default: bronze
+  silver_schema:
+    default: silver
+  raw_files:
+    default: "*.json.gz"
+
+targets:
+  dev:
+    mode: development
+    default: true
+    variables:
+      bronze_schema: dev_bronze
+      silver_schema: dev_silver
+      raw_files: "2026-12-19-*.json.gz"
