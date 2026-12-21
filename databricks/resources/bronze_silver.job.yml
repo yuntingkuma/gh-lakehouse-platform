@@ -1,0 +1,35 @@
+resources:
+  jobs:
+    bronze_silver:
+      name: gh-lakehouse-bronze-silver
+      parameters:
+        - name: bronze_schema
+          default: ${var.bronze_schema}
+        - name: silver_schema
+          default: ${var.silver_schema}
+        - name: raw_files
+          default: ${var.raw_files}
+      max_concurrent_runs: 1
+      queue:
+        enabled: true
+      performance_target: PERFORMANCE_OPTIMIZED
+      environments:
+        - environment_key: Default
+          spec:
+            environment_version: "6"
+      tasks:
+        - task_key: bronze
+          notebook_task:
+            notebook_path: ../01_bronze_autoloader.py
+          max_retries: 2
+          min_retry_interval_millis: 600000
+          timeout_seconds: 1800
+        - task_key: silver
+          depends_on:
+            - task_key: bronze
+          environment_key: Default
+          notebook_task:
+            notebook_path: ../02_silver_merge.py
+          max_retries: 2
+          min_retry_interval_millis: 600000
+          timeout_seconds: 1800
