@@ -85,6 +85,8 @@ with DAG(
         job_name=DATABRICKS_JOB,
         # durable would skip the job on a cleared run if the earlier job run succeeded
         durable=False,
+        # the job's schemas come from the bundle target; the DAG's params are for dbt
+        forward_dag_params=False,
     )
 
     # for a dropped warehouse connection; the models are idempotent
