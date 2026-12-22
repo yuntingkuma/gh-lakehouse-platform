@@ -20,3 +20,7 @@ targets:
       bronze_schema: dev_bronze
       silver_schema: dev_silver
       raw_files: "2026-12-19-*.json.gz"
+  prod:
+    mode: production
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
