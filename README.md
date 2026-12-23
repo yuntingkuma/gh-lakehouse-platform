@@ -4,7 +4,7 @@
 
 A data platform that ingests GitHub's public event stream from [GH Archive](https://www.gharchive.org/) (one JSON file per hour) and refines it into a bronze / silver / gold medallion lakehouse on Databricks. AWS and Terraform come next (see [Roadmap](#roadmap)).
 
-**Status:** v0.1. A daily Airflow DAG loads GH Archive into Databricks and builds tested dbt models in prod. November 1 to December 1, 2026 is loaded (31 days, 5.9 million events with 14 earlier October hours), and every layer from the source files to `gold.fct_events` reconciles with the one before. Pull requests run lint, the tests and the dbt models they change on GitHub Actions, and `main` only takes changes that pass.
+**Status:** v0.1. A daily Airflow DAG loads GH Archive into Databricks and builds tested dbt models in prod. November 1 to December 1, 2026 is loaded (31 days, 5.9 million events with 14 earlier October hours), and every layer from the source files to `gold.fct_events` reconciles with the one before. Pull requests run lint, the tests and the dbt models they change on GitHub Actions, and `main` only takes changes that pass. The Databricks job is an Asset Bundle, and GitHub Actions deploys it from `main`.
 
 ## Architecture
 
@@ -47,7 +47,7 @@ flowchart LR
 | Release | Scope | Status |
 |---|---|---|
 | v0.1 | Ingestion CLI · bronze and silver on Databricks · dbt gold with SCD Type 2 and data tests · daily Airflow DAG with alerts | ✅ |
-| v0.2 | CI on GitHub Actions · the Databricks Job, schemas and volumes managed with Asset Bundles and Terraform | CI done ([ADR 0006](docs/adr/0006-ci.md)), the rest ⬜ |
+| v0.2 | CI on GitHub Actions · the Databricks Job, schemas and volumes managed with Asset Bundles and Terraform | CI ([ADR 0006](docs/adr/0006-ci.md)) and Asset Bundles ([ADR 0007](docs/adr/0007-asset-bundle.md)) done, Terraform ⬜ |
 | v0.3 | AWS: S3, IAM, an hourly ingestion Lambda, Budgets, GitHub OIDC · a Terraform-built Databricks workspace on AWS with a Unity Catalog metastore | ⬜ |
 | v1.0 | Architecture docs · cost report | ⬜ |
 
@@ -57,7 +57,7 @@ flowchart LR
 
 - [Docker](https://www.docker.com/) and `make`, for tests and lint. `make` ships with macOS (Xcode Command Line Tools) and most Linux distributions.
 - [uv](https://docs.astral.sh/uv/), for the CLI and dbt. It installs the Python version pinned in `ingestion/.python-version` (3.13) by itself.
-- [Databricks CLI](https://docs.databricks.com/aws/en/dev-tools/cli/), logged in with `databricks auth login`. Only needed for `make upload`.
+- [Databricks CLI](https://docs.databricks.com/aws/en/dev-tools/cli/) v1.32.0, logged in with `databricks auth login`. Needed for `make upload` and the bundle. CI uses the same version.
 - For the scheduled pipeline: Docker Desktop with at least 4 GB of memory, a Databricks personal access token, and optionally a Slack incoming webhook.
 
 ### Run tests
@@ -113,6 +113,21 @@ uv run --env-file .env dbt build --vars '{silver_schema: silver_drill}' --exclud
 - `http_path` in `profiles.yml` points at this workspace's SQL warehouse. Change it for another one.
 - In a drill, exclude `snap_repo`: a snapshot can't be rebuilt, so a fake change would stay in it.
 
+### Deploy the Databricks job
+
+The bronze and silver job is an Asset Bundle in `databricks/`. GitHub Actions deploys it to prod after a merge to `main`. To test a change, use the dev target:
+
+```bash
+cd databricks
+databricks bundle validate            # check the YAML
+databricks bundle deploy              # dev: makes "[dev <your name>] gh-lakehouse-bronze-silver"
+databricks bundle run bronze_silver   # dev: reads one day of raw files, writes to dev_bronze and dev_silver
+databricks bundle plan -t prod        # shows what a prod deploy would change
+```
+
+- The dev target reads the prod raw volume, but writes only to `dev_bronze` and `dev_silver`. To test another day, change `raw_files` in `databricks.yml`.
+- Don't deploy prod from a laptop. Don't run `bundle destroy -t prod`: it deletes the real job and its run history.
+
 ### Run the pipeline with Airflow
 
 Airflow 3.4 runs in Docker Compose (LocalExecutor) from a custom image with the Databricks provider, gh-ingest, the databricks CLI and dbt.
@@ -127,9 +142,9 @@ docker compose up -d          # UI at http://localhost:8080, login airflow / air
 - `gh_lakehouse` processes one UTC day per run: download and upload 24 hours with their manifests, run the Databricks Job (bronze → silver), then `dbt build --target prod` and `dbt source freshness` in parallel. A task that fails for good posts to Slack.
 - New DAGs start paused. Past days are a backfill (UI: Trigger → Backfill, or `airflow backfill create --dag-id gh_lakehouse --from-date ... --to-date ...`); catchup only fills days missed since the last run.
 - On a fresh Airflow database, switching the DAG on runs every day from `start_date` (2026-11-01), about 5 minutes each. Move `start_date` forward if you don't need November again.
-- The Databricks Job `gh-lakehouse-bronze-silver` (both notebooks from `main`, 2 retries and a 30-minute timeout per task) was made in the UI. The DAG finds it by name, so renaming it makes `bronze_silver` fail with `can not be found`.
+- The Databricks Job `gh-lakehouse-bronze-silver` comes from the bundle (2 retries and a 30-minute timeout per task). The DAG finds it by name, so renaming it makes `bronze_silver` fail with `can not be found`.
 - Changing `ingestion/` needs `docker compose build`. dbt and `scripts/` are mounted.
-- For a failure drill, trigger by hand with `dbt_target = dev` and `silver_schema` pointing at a copy of silver. Scheduled runs always use `prod` and `silver`. Steps are in the [postmortem](docs/postmortems/2026-12-01-upstream-event-type-drill.md).
+- For a failure drill, trigger by hand with `dbt_target = dev` and `silver_schema` pointing at a copy of silver. Scheduled runs always use `prod` and `silver`. These params are only for dbt. The Databricks job always writes to prod bronze and silver. Steps are in the [postmortem](docs/postmortems/2026-12-01-upstream-event-type-drill.md).
 - `docs/queries/layer_counts.sql` counts rows in every layer, for before/after comparisons.
 - Pause the DAG when you don't need it.
 
@@ -147,11 +162,14 @@ gh-lakehouse-platform/
 │   └── plugins/gh_lakehouse_alerts.py     # Slack alert on task failure
 ├── .github/workflows/
 │   ├── ci.yml                             # lint, test, and dbt on the changed models
-│   └── ci-cleanup.yml                     # drops the pull request's CI schema when it closes
+│   ├── ci-cleanup.yml                     # drops the pull request's CI schema when it closes
+│   └── deploy.yml                         # deploys the bundle to prod after a merge, with approval
 ├── .pre-commit-config.yaml                # ruff + whitespace hooks
-├── databricks/                            # notebooks, synced to Databricks through a Git folder
-│   ├── 01_bronze_autoloader.py            # Auto Loader: raw volume → workspace.bronze.events
-│   ├── 02_silver_merge.py                 # streaming dedup + insert-only MERGE → workspace.silver.events
+├── databricks/                            # Asset Bundle: the bronze and silver job and its notebooks
+│   ├── databricks.yml                     # dev and prod targets, schema variables
+│   ├── resources/bronze_silver.job.yml    # the job: two tasks, retries, timeouts, parameters
+│   ├── 01_bronze_autoloader.py            # Auto Loader: raw volume → bronze.events
+│   ├── 02_silver_merge.py                 # streaming dedup + insert-only MERGE → silver.events
 │   └── ruff.toml
 ├── dbt/                                   # dbt Core project, run with uv: silver → staging → gold
 │   ├── dbt_project.yml
@@ -164,7 +182,7 @@ gh-lakehouse-platform/
 │   ├── snapshots/snap_repo.yml            # snapshot experiment for ADR 0003
 │   └── tests/                             # reconciliation, grain, one current period; generic/always_null
 ├── docs/
-│   ├── adr/                               # architecture decision records 0001–0006
+│   ├── adr/                               # architecture decision records 0001–0007
 │   ├── postmortems/                       # failure drills
 │   └── queries/layer_counts.sql
 ├── scripts/download_upload.sh             # download + upload, used by make upload and the DAG
@@ -218,5 +236,15 @@ Why dbt only builds what changed, and what CI doesn't test: [ADR 0006](docs/adr/
 - `lint` runs the same pre-commit hooks as a local commit, and `test` runs `make test`, so CI and my laptop use the same commands.
 - `dbt` parses `main` into a manifest and builds `state:modified+` against it with `--defer`. Models the pull request didn't touch are read from prod, and nothing is written to prod.
 - Each pull request builds into its own schema, `dbt_ci_pr_<number>`. `ci-cleanup` drops it when the pull request is closed or merged.
-- `main` needs a pull request with `lint`, `test` and `dbt` passing. Nobody can bypass it, me included.
+- `main` needs a pull request with `lint`, `test` and `dbt` passing. Nobody can bypass it, including me.
 - CI uses its own Databricks token, separate from the one in `dbt/.env`. Pull requests from forks get no secrets, so their `dbt` job fails.
+
+### Databricks job
+
+Why I bound the old job instead of making a new one, and what a deploy does: [ADR 0007](docs/adr/0007-asset-bundle.md).
+
+- The job is defined in `databricks/resources/bronze_silver.job.yml`. The prod target is bound to the job I first made in the UI, so the job id and the run history stay. The job is locked in the UI now.
+- The bundle uploads the notebooks. The job doesn't pull them from GitHub anymore.
+- The notebooks take `bronze_schema`, `silver_schema` and `raw_files` as job parameters. The defaults are the prod values.
+- `deploy.yml` deploys to prod after a merge to `main` that changes `databricks/`. It waits for my approval in the `prod` environment. After the deploy it runs `bundle plan`, and fails if the plan still shows a change.
+- The DAG sets `forward_dag_params=False`. Without it, the provider sends the DAG params to the job, and a failure drill would write silver to the drill schema.
