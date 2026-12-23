@@ -2,6 +2,7 @@ resources:
   jobs:
     bronze_silver:
       name: gh-lakehouse-bronze-silver
+      parent_path: /Workspace/Users/${workspace.current_user.userName}
       parameters:
         - name: bronze_schema
           default: ${var.bronze_schema}
